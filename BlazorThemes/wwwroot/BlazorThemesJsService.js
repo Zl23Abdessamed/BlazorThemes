@@ -1,19 +1,20 @@
+import './BlazorThemesThemeResolver.js';
+
 class ThemeManager {
     static themes = ['light', 'dark', 'auto']; // Extensible theme list
     static storageKey = 'theme';
     static attributeName = 'data-theme';
     static enableSystem = true;
     static enableColorScheme = true;
-    static disableTransitionOnChange = true;
     static forcedTheme = null;
     static nonce = null;
     static customThemes = new Set();
+    static customThemeVariables = new Map();
+    static customThemeStyles = new Map();
     static observers = new Set();
     static colorSchemeChangeListeners = new Set();
 
     static debounceDelay = 150;
-    static transitionDuration = 300;
-    static transitionType = 'fade';
     static enableScheduling = false;
     static scheduleConfig = {
         lightStart: '06:00',
@@ -24,11 +25,31 @@ class ThemeManager {
     // Internal state
     static _debounceTimer = null;
     static _schedulingTimer = null;
-    static _isTransitioning = false;
-    static _transitionElement = null;
+    static _storageHandler = null;
+    static _visibilityChangeHandler = null;
+    static _themeClass = null;
 
 
     static init(options = {}) {
+        this.destroy();
+        this.themes = ['light', 'dark', 'auto'];
+        this.customThemes.clear();
+        this.customThemeVariables.clear();
+        this.customThemeStyles.clear();
+        this.storageKey = 'theme';
+        this.attributeName = 'data-theme';
+        this.enableSystem = true;
+        this.enableColorScheme = true;
+        this.forcedTheme = null;
+        this.nonce = null;
+        this.debounceDelay = 150;
+        this.enableScheduling = false;
+        this.scheduleConfig = {
+            lightStart: '06:00',
+            darkStart: '18:00',
+            timezone: 'local'
+        };
+
         const customThemesFromOptions = options.customThemes || [];
         if (options.customThemes) {
             delete options.customThemes;
@@ -48,9 +69,6 @@ class ThemeManager {
             }
         });
 
-
-        // Setup transition styles
-        this.setupTransitionStyles();
 
         // Prevent flash by immediately setting the theme
         this.applyTheme(this.getPreferredTheme(), false);
@@ -77,92 +95,26 @@ class ThemeManager {
         this.notifyObservers();
     }
 
-    static setupTransitionStyles() {
-        const style = document.createElement('style');
-        style.id = 'theme-transition-styles';
-
-        const css = `
-            .theme-transition-overlay {
-                position: fixed;
-                top: 0;
-                left: 0;
-                width: 100vw;
-                height: 100vh;
-                pointer-events: none;
-                z-index: 999999;
-                transition: opacity ${this.transitionDuration}ms ease;
-            }
-            
-            .theme-transition-fade {
-                background: var(--theme-transition-color, #000);
-                opacity: 0;
-            }
-            
-            .theme-transition-fade.active {
-                opacity: 0.3;
-            }
-            
-            .theme-transition-slide {
-                background: linear-gradient(90deg, 
-                    var(--theme-transition-color, #000) 0%, 
-                    var(--theme-transition-color, #000) 50%, 
-                    transparent 50%, 
-                    transparent 100%);
-                transform: translateX(-100%);
-                transition: transform ${this.transitionDuration}ms cubic-bezier(0.4, 0, 0.2, 1);
-            }
-            
-            .theme-transition-slide.active {
-                transform: translateX(0);
-            }
-            
-            .theme-transition-ripple {
-                background: radial-gradient(circle at var(--ripple-x, 50%) var(--ripple-y, 50%), 
-                    var(--theme-transition-color, #000) 0%, 
-                    var(--theme-transition-color, #000) 0%, 
-                    transparent 0%);
-                transition: background ${this.transitionDuration}ms cubic-bezier(0.4, 0, 0.2, 1);
-            }
-            
-            .theme-transition-ripple.active {
-                background: radial-gradient(circle at var(--ripple-x, 50%) var(--ripple-y, 50%), 
-                    var(--theme-transition-color, #000) 0%, 
-                    var(--theme-transition-color, #000) 150%, 
-                    transparent 150%);
-            }
-            
-            .theme-transition-blur {
-                backdrop-filter: blur(0px);
-                background: rgba(0, 0, 0, 0);
-                transition: backdrop-filter ${this.transitionDuration}ms ease, 
-                           background ${this.transitionDuration}ms ease;
-            }
-            
-            .theme-transition-blur.active {
-                backdrop-filter: blur(10px);
-                background: rgba(0, 0, 0, 0.1);
-            }
-        `;
-
-        style.textContent = css;
-        if (this.nonce) style.nonce = this.nonce;
-        document.head.appendChild(style);
-    }
-
     static setupThemeScheduling() {
         this.updateScheduledTheme();
 
         // Check every minute for theme updates
-        this._schedulingTimer = setInterval(() => {
-            this.updateScheduledTheme();
-        }, 60000);
+        if (!this._schedulingTimer) {
+            this._schedulingTimer = setInterval(() => {
+                this.updateScheduledTheme();
+            }, 60000);
+        }
 
         // Also check when page becomes visible
-        document.addEventListener('visibilitychange', () => {
+        if (this._visibilityChangeHandler) {
+            document.removeEventListener('visibilitychange', this._visibilityChangeHandler);
+        }
+        this._visibilityChangeHandler = () => {
             if (!document.hidden) {
                 this.updateScheduledTheme();
             }
-        });
+        };
+        document.addEventListener('visibilitychange', this._visibilityChangeHandler);
     }
 
     static updateScheduledTheme() {
@@ -188,7 +140,7 @@ class ThemeManager {
 
         if (!currentTheme || currentTheme === 'auto') {
             if (this.getResolvedTheme() !== scheduledTheme) {
-                this.applyThemeWithTransition(scheduledTheme, false);
+                this.applyTheme(scheduledTheme, false);
             }
         }
     }
@@ -204,12 +156,15 @@ class ThemeManager {
             this.debouncedThemeUpdate(() => {
                 const currentTheme = this.getStoredTheme();
                 if (!currentTheme || currentTheme === 'auto') {
-                    this.applyThemeWithTransition(this.getPreferredTheme());
+                    this.applyTheme(this.getPreferredTheme());
                 }
                 this.notifySystemThemeChange(e.matches ? 'dark' : 'light');
             });
         };
 
+        if (this._systemThemeHandler && this._systemMediaQuery) {
+            this._systemMediaQuery.removeEventListener('change', this._systemThemeHandler);
+        }
         mediaQuery.addEventListener('change', handler);
 
         // Store reference for cleanup
@@ -218,14 +173,18 @@ class ThemeManager {
     }
 
     static setupStorageSync() {
-        window.addEventListener('storage', (event) => {
+        if (this._storageHandler) {
+            window.removeEventListener('storage', this._storageHandler);
+        }
+        this._storageHandler = (event) => {
             if (event.key === this.storageKey) {
                 this.debouncedThemeUpdate(() => {
                     const newTheme = event.newValue || this.getSystemTheme();
-                    this.applyThemeWithTransition(newTheme, false);
+                    this.applyTheme(newTheme, false);
                 });
             }
-        });
+        };
+        window.addEventListener('storage', this._storageHandler);
     }
 
     static debouncedThemeUpdate(callback) {
@@ -239,145 +198,17 @@ class ThemeManager {
         }, this.debounceDelay);
     }
 
-    static async applyThemeWithTransition(theme, persist = true, transitionOptions = {}) {
-        if (this._isTransitioning) return;
-
-        if (!this.themes.includes(theme)) {
-            console.warn(`Invalid theme: ${theme}`);
-            theme = this.getPreferredTheme();
-        }
-        const currentTheme = this.getResolvedTheme();
-        const resolvedNewTheme = theme === 'auto' ? this.getSystemTheme() : theme;
-
-        // Skip transition if theme hasn't actually changed
-        if (currentTheme === resolvedNewTheme) {
-            if (persist) this.persistTheme(theme);
-            return;
-        }
-
-        // Apply transition if enabled and themes are different
-        if (!this.disableTransitionOnChange && this.transitionType !== 'none') {
-            await this.performThemeTransition(theme, persist, transitionOptions);
-        } else {
-            this.applyTheme(theme, persist);
-        }
-    }
-
-    static async performThemeTransition(newTheme, persist, options = {}) {
-        this._isTransitioning = true;
-
-        const finalOptions = options || {};
-
-        const transitionType = finalOptions.type || this.transitionType;
-        const duration = finalOptions.duration || this.transitionDuration;
-
-        // Create transition overlay - Pass the guarded object!
-        this.createTransitionOverlay(transitionType, finalOptions);
-
-        try {
-            // Start transition
-            await this.startTransition(transitionType);
-
-            // Apply theme during transition
-            setTimeout(() => {
-                this.applyTheme(newTheme, persist);
-            }, duration / 2);
-
-            // End transition
-            setTimeout(async () => {
-                await this.endTransition();
-                this._isTransitioning = false;
-            }, duration);
-
-        } catch (error) {
-            console.error('Theme transition failed:', error);
-            this.applyTheme(newTheme, persist);
-            this._isTransitioning = false;
-        }
-        finally {
-            if (this._transitionElement) {
-                this._transitionElement.remove();
-                this._transitionElement = null;
-            }
-            this._isTransitioning = false;
-        }
-    }
-
-    static createTransitionOverlay(type, options) {
-        // Remove existing overlay
-        if (this._transitionElement) {
-            this._transitionElement.remove();
-        }
-
-        const overlay = document.createElement('div');
-        overlay.className = `theme-transition-overlay theme-transition-${type}`;
-
-        // Set transition color based on target theme
-        const targetTheme = options.targetTheme || 'dark';
-        const transitionColor = targetTheme === 'dark' ? '#000000' : '#ffffff';
-        overlay.style.setProperty('--theme-transition-color', transitionColor);
-
-        // Special handling for ripple effect
-        if (type === 'ripple' && options.clickPosition) {
-            const { x, y } = options.clickPosition;
-            overlay.style.setProperty('--ripple-x', `${x}px`);
-            overlay.style.setProperty('--ripple-y', `${y}px`);
-        }
-
-        document.body.appendChild(overlay);
-        this._transitionElement = overlay;
-    }
-
-    static async startTransition(type) {
-        return new Promise((resolve) => {
-            if (!this._transitionElement) {
-                resolve();
-                return;
-            }
-
-            // Force reflow
-            this._transitionElement.offsetHeight;
-
-            // Start transition
-            this._transitionElement.classList.add('active');
-
-            // Resolve after transition starts
-            setTimeout(resolve, 50);
-        });
-    }
-
-    static async endTransition() {
-        return new Promise((resolve) => {
-            if (!this._transitionElement) {
-                resolve();
-                return;
-            }
-
-            const element = this._transitionElement;
-
-            // End transition
-            element.classList.remove('active');
-
-            // Remove element after transition
-            setTimeout(() => {
-                if (element.parentNode) {
-                    element.parentNode.removeChild(element);
-                }
-                if (this._transitionElement === element) {
-                    this._transitionElement = null;
-                }
-                resolve();
-            }, this.transitionDuration);
-        });
-    }
-
     static getPreferredTheme() {
         if (this.forcedTheme) return this.forcedTheme;
 
         const storedTheme = this.getStoredTheme();
         if (storedTheme && storedTheme !== 'auto') return storedTheme;
 
-        return this.enableSystem ? this.getSystemTheme() : 'light';
+        return globalThis.BlazorThemesThemeResolver.resolveTheme(
+            'auto',
+            this.getSystemTheme(),
+            null,
+            this.enableSystem);
     }
 
     static getStoredTheme() {
@@ -406,17 +237,11 @@ class ThemeManager {
             theme = 'light';
         }
 
-        // Resolve 'auto' theme
-        const resolvedTheme = theme === 'auto' ? this.getSystemTheme() : theme;
-
-        // Disable transitions temporarily if configured (for non-animated changes)
-        if (this.disableTransitionOnChange && !this._isTransitioning) {
-            this.disableTransitions();
-        }
-
-        // Apply to document
-        document.documentElement.setAttribute(this.attributeName, resolvedTheme);
-        document.documentElement.setAttribute(`${this.attributeName}-resolved`, resolvedTheme);
+        const resolvedTheme = globalThis.BlazorThemesThemeResolver.resolveTheme(
+            theme,
+            this.getSystemTheme(),
+            null,
+            this.enableSystem);
 
         // Store the selected theme (not resolved)
         if (persist) {
@@ -430,11 +255,6 @@ class ThemeManager {
 
         // Apply custom CSS properties
         this.applyThemeVariables(resolvedTheme);
-
-        // Re-enable transitions
-        if (this.disableTransitionOnChange && !this._isTransitioning) {
-            requestAnimationFrame(() => this.enableTransitions());
-        }
 
         // Notify observers
         this.notifyObservers();
@@ -452,24 +272,6 @@ class ThemeManager {
         }
     }
 
-    static disableTransitions() {
-        const css = document.createElement('style');
-        css.appendChild(document.createTextNode(
-            `*,*::before,*::after{-webkit-transition:none!important;-moz-transition:none!important;-o-transition:none!important;-ms-transition:none!important;transition:none!important}`
-        ));
-        if (this.nonce) css.nonce = this.nonce;
-        document.head.appendChild(css);
-
-        this._transitionDisableStyle = css;
-    }
-
-    static enableTransitions() {
-        if (this._transitionDisableStyle) {
-            document.head.removeChild(this._transitionDisableStyle);
-            this._transitionDisableStyle = null;
-        }
-    }
-
     static updateColorScheme(theme = null) {
         const resolvedTheme = theme || this.getResolvedTheme();
         let metaTag = document.querySelector('meta[name="color-scheme"]');
@@ -484,15 +286,19 @@ class ThemeManager {
     }
 
     static applyThemeVariables(theme) {
-        // Remove existing theme classes
-        document.documentElement.className = document.documentElement.className
-            .replace(/theme-\w+/g, '');
+        const root = document.documentElement;
+        if (this._themeClass) {
+            root.classList.remove(this._themeClass);
+        }
 
-        // Add theme class
-        document.documentElement.classList.add(`theme-${theme}`);
+        this._themeClass = `theme-${theme}`;
+        root.classList.add(this._themeClass);
 
-        // Set CSS custom properties
-        document.documentElement.style.setProperty('--theme-name', theme);
+        globalThis.BlazorThemesThemeResolver.applyRootTheme(
+            root,
+            theme,
+            this.attributeName,
+            this.customThemeVariables.get(theme));
     }
 
     static getTheme() {
@@ -503,9 +309,9 @@ class ThemeManager {
         return document.documentElement.getAttribute(`${this.attributeName}-resolved`) || 'light';
     }
 
-    static setTheme(theme, transitionOptions = {}) {
+    static setTheme(theme) {
         this.debouncedThemeUpdate(() => {
-            this.applyThemeWithTransition(theme, true, transitionOptions);
+            this.applyTheme(theme, true);
         });
     }
 
@@ -513,6 +319,7 @@ class ThemeManager {
         if (!this.themes.includes(themeName)) {
             this.themes.push(themeName);
             this.customThemes.add(themeName);
+            this.customThemeVariables.set(themeName, {});
 
             // Apply theme configuration if provided
             if (Object.keys(themeConfig).length > 0) {
@@ -528,6 +335,9 @@ class ThemeManager {
         if (this.customThemes.has(themeName)) {
             this.themes = this.themes.filter(t => t !== themeName);
             this.customThemes.delete(themeName);
+            this.customThemeVariables.delete(themeName);
+            this.customThemeStyles.get(themeName)?.remove();
+            this.customThemeStyles.delete(themeName);
 
             // Switch to default theme if current theme is being removed
             if (this.getTheme() === themeName) {
@@ -540,12 +350,14 @@ class ThemeManager {
     }
 
     static applyCustomThemeConfig(themeName, config) {
-        // Create CSS variables for custom theme
+        this.customThemeStyles.get(themeName)?.remove();
+
         const style = document.createElement('style');
         let css = `[${this.attributeName}="${themeName}"] {\n`;
 
         Object.entries(config).forEach(([key, value]) => {
-            css += `  --${key}: ${value};\n`;
+            const propertyName = key.startsWith('--') ? key : `--${key}`;
+            css += `  ${propertyName}: ${value};\n`;
         });
 
         css += '}\n';
@@ -553,6 +365,17 @@ class ThemeManager {
 
         if (this.nonce) style.nonce = this.nonce;
         document.head.appendChild(style);
+        this.customThemeStyles.set(themeName, style);
+
+        const tokenValues = {};
+        for (const [key, value] of Object.entries(config)) {
+            const tokenName = key.replace(/^(?:--)?bt-color-/, '');
+            if (tokenName !== key &&
+                globalThis.BlazorThemesThemeResolver.getTokenNames().includes(tokenName)) {
+                tokenValues[tokenName] = value;
+            }
+        }
+        this.customThemeVariables.set(themeName, tokenValues);
     }
 
     static setSchedule(config) {
@@ -573,13 +396,6 @@ class ThemeManager {
         }
     }
 
-    static setTransitionType(type, duration = null) {
-        this.transitionType = type;
-        if (duration !== null) {
-            this.transitionDuration = duration;
-        }
-    }
-
     static subscribe(callback) {
         this.observers.add(callback);
         return () => this.observers.delete(callback);
@@ -597,7 +413,6 @@ class ThemeManager {
             systemTheme: this.getSystemTheme(),
             themes: [...this.themes],
             forcedTheme: this.forcedTheme,
-            isTransitioning: this._isTransitioning,
             schedulingEnabled: this.enableScheduling,
             scheduleConfig: { ...this.scheduleConfig }
         };
@@ -624,9 +439,9 @@ class ThemeManager {
     static forceTheme(theme) {
         this.forcedTheme = theme;
         if (theme) {
-            this.applyThemeWithTransition(theme, false);
+            this.applyTheme(theme, false);
         } else {
-            this.applyThemeWithTransition(this.getPreferredTheme());
+            this.applyTheme(this.getPreferredTheme());
         }
     }
 
@@ -643,11 +458,8 @@ class ThemeManager {
             forcedTheme: this.forcedTheme,
             enableSystem: this.enableSystem,
             customThemes: [...this.customThemes],
-            isTransitioning: this._isTransitioning,
             schedulingEnabled: this.enableScheduling,
-            scheduleConfig: { ...this.scheduleConfig },
-            transitionType: this.transitionType,
-            transitionDuration: this.transitionDuration
+            scheduleConfig: { ...this.scheduleConfig }
         };
     }
 
@@ -664,30 +476,27 @@ class ThemeManager {
         }
 
         // Clean up event listeners
+        if (this._storageHandler) {
+            window.removeEventListener('storage', this._storageHandler);
+            this._storageHandler = null;
+        }
+        if (this._visibilityChangeHandler) {
+            document.removeEventListener('visibilitychange', this._visibilityChangeHandler);
+            this._visibilityChangeHandler = null;
+        }
         if (this._systemThemeHandler && this._systemMediaQuery) {
             this._systemMediaQuery.removeEventListener('change', this._systemThemeHandler);
+            this._systemThemeHandler = null;
+            this._systemMediaQuery = null;
         }
+
+        this.customThemeStyles.forEach(style => style.remove());
+        this.customThemeStyles.clear();
 
         // Clear observers
         this.observers.clear();
         this.colorSchemeChangeListeners.clear();
 
-        // Remove transition elements
-        if (this._transitionElement) {
-            this._transitionElement.remove();
-            this._transitionElement = null;
-        }
-
-        // Remove transition disable style if exists
-        if (this._transitionDisableStyle) {
-            this.enableTransitions();
-        }
-
-        // Remove transition styles
-        const transitionStyles = document.getElementById('theme-transition-styles');
-        if (transitionStyles) {
-            transitionStyles.remove();
-        }
     }
 }
 
@@ -697,8 +506,8 @@ export function init(options) {
     return ThemeManager.getThemeState();
 }
 
-export function setTheme(theme, transitionOptions) {
-    ThemeManager.setTheme(theme, transitionOptions);
+export function setTheme(theme) {
+    ThemeManager.setTheme(theme);
     return ThemeManager.getThemeState();
 }
 
@@ -747,11 +556,6 @@ export function setSchedule(config) {
 
 export function enableScheduling(enable) {
     ThemeManager.enableThemeScheduling(enable);
-    return ThemeManager.getThemeState();
-}
-
-export function setTransitionType(type, duration) {
-    ThemeManager.setTransitionType(type, duration);
     return ThemeManager.getThemeState();
 }
 

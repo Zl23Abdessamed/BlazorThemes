@@ -1,0 +1,12 @@
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+    --color-primary: var(--bt-color-primary, #2563eb);
+    --color-secondary: var(--bt-color-secondary, #7c3aed);
+    --color-accent: var(--bt-color-accent, #0891b2);
+    --color-background: var(--bt-color-background, #ffffff);
+    --color-surface: var(--bt-color-surface, #f8fafc);
+    --color-foreground: var(--bt-color-foreground, #0f172a);
+    --color-muted: var(--bt-color-muted, #64748b);
+    --color-border: var(--bt-color-border, #e2e8f0);
+}

@@ -1,5 +1,4 @@
 ﻿using Microsoft.JSInterop;
-using System.Text.Json;
 
 
 namespace BlazorThemes.Services
@@ -13,11 +12,8 @@ namespace BlazorThemes.Services
         public string? ForcedTheme { get; set; }
         public bool EnableSystem { get; set; } = true;
         public string[] CustomThemes { get; set; } = Array.Empty<string>();
-        public bool IsTransitioning { get; set; }
         public bool SchedulingEnabled { get; set; }
         public ThemeScheduleConfig ScheduleConfig { get; set; } = new();
-        public string TransitionType { get; set; } = "fade";
-        public int TransitionDuration { get; set; } = 300;
     }
 
     public class ThemeScheduleConfig
@@ -27,46 +23,20 @@ namespace BlazorThemes.Services
         public string Timezone { get; set; } = "local";
     }
 
-    public class ThemeTransitionOptions
-    {
-        public string? Type { get; set; }
-        public int? Duration { get; set; }
-        public string? TargetTheme { get; set; }
-        public ThemeClickPosition? ClickPosition { get; set; }
-    }
-
-    public class ThemeClickPosition
-    {
-        public double X { get; set; }
-        public double Y { get; set; }
-    }
-
     public class ThemeOptions
     {
-        public string[] Themes { get; set; } = new[] { "light", "dark" };
+        public string[] Themes { get; set; } = new[] { "light", "dark", "auto" };
         public string[] CustomThemes { get; set; } = Array.Empty<string>();
         public string StorageKey { get; set; } = "theme";
         public string AttributeName { get; set; } = "data-theme";
         public bool EnableSystem { get; set; } = true;
         public bool EnableColorScheme { get; set; } = true;
-        public bool DisableTransitionOnChange { get; set; } = false;
         public string? ForcedTheme { get; set; }
         public string? Nonce { get; set; }
 
         public int DebounceDelay { get; set; } = 150;
-        public int TransitionDuration { get; set; } = 300;
-        public string TransitionType { get; set; } = "fade";
         public bool EnableScheduling { get; set; } = false;
         public ThemeScheduleConfig? ScheduleConfig { get; set; }
-    }
-
-    public enum ThemeTransitionType
-    {
-        None,
-        Fade,
-        Slide,
-        Ripple,
-        Blur
     }
 
     public class BlazorThemesService : IAsyncDisposable
@@ -76,7 +46,9 @@ namespace BlazorThemes.Services
         private DotNetObjectReference<BlazorThemesService>? _dotNetRef;
         private IJSObjectReference? _themeSubscription;
         private IJSObjectReference? _systemThemeSubscription;
+        private readonly SemaphoreSlim _lifecycleSemaphore = new(1, 1);
         private bool _initialized;
+        private bool _disposed;
         private Timer? _debounceTimer;
 
         public ThemeState State { get; private set; } = new();
@@ -86,7 +58,6 @@ namespace BlazorThemes.Services
         public event Action<ThemeState>? OnThemeChanged;
         public event Action<string>? OnSystemThemeChanged;
         public event Action? OnInitialized;
-        public event Action<bool>? OnTransitionStateChanged;
 
         // Convenience properties
         public string CurrentTheme => State.Theme;
@@ -97,7 +68,6 @@ namespace BlazorThemes.Services
         public bool IsSystemTheme => CurrentTheme == "auto" || string.IsNullOrEmpty(CurrentTheme);
         public bool IsDarkTheme => ResolvedTheme == "dark";
         public bool IsLightTheme => ResolvedTheme == "light";
-        public bool IsTransitioning => State.IsTransitioning;
         public bool IsSchedulingEnabled => State.SchedulingEnabled;
 
         public BlazorThemesService(IJSRuntime jsRuntime)
@@ -107,46 +77,55 @@ namespace BlazorThemes.Services
 
         public async Task InitializeAsync(ThemeOptions? options = null)
         {
-            if (_initialized) return;
+            await _lifecycleSemaphore.WaitAsync();
 
             try
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_initialized) return;
+
                 Options = options ?? new ThemeOptions();
 
-                _jsModule = await _jsRuntime.InvokeAsync<IJSObjectReference>(
-                    "import", "./_content/BlazorThemes/BlazorThemesJsService.js");
+                try
+                {
+                    _jsModule = await _jsRuntime.InvokeAsync<IJSObjectReference>(
+                        "import", "./_content/BlazorThemes/BlazorThemesJsService.js");
 
-                _dotNetRef = DotNetObjectReference.Create(this);
+                    _dotNetRef = DotNetObjectReference.Create(this);
 
-                // Initialize the JavaScript theme manager with options
-                var initialState = await _jsModule.InvokeAsync<ThemeState>("init", Options);
-                State = initialState;
+                    var initialState = await _jsModule.InvokeAsync<ThemeState>("init", Options);
+                    State = initialState;
 
-                // Subscribe to theme changes
-                _themeSubscription = await _jsModule.InvokeAsync<IJSObjectReference>(
-                    "subscribe", _dotNetRef, nameof(OnThemeChangedCallback));
+                    _themeSubscription = await _jsModule.InvokeAsync<IJSObjectReference>(
+                        "subscribe", _dotNetRef, nameof(OnThemeChangedCallback));
 
-                // Subscribe to system theme changes
-                _systemThemeSubscription = await _jsModule.InvokeAsync<IJSObjectReference>(
-                    "subscribeToSystemTheme", _dotNetRef, nameof(OnSystemThemeChangedCallback));
+                    _systemThemeSubscription = await _jsModule.InvokeAsync<IJSObjectReference>(
+                        "subscribeToSystemTheme", _dotNetRef, nameof(OnSystemThemeChangedCallback));
 
-                _initialized = true;
-                OnInitialized?.Invoke();
+                    _initialized = true;
+                    OnInitialized?.Invoke();
+                }
+                catch (Exception ex)
+                {
+                    _initialized = false;
+                    Console.WriteLine($"Theme service initialization failed: {ex.Message}");
+                    await DisposeInteropResourcesAsync();
+                    throw;
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                Console.WriteLine($"Theme service initialization failed: {ex.Message}");
-                throw;
+                _lifecycleSemaphore.Release();
             }
         }
 
-        public async Task<bool> SetThemeAsync(string themeName, ThemeTransitionOptions? transitionOptions = null)
+        public async Task<bool> SetThemeAsync(string themeName)
         {
             if (_jsModule is null || !_initialized) return false;
 
             try
             {
-                var newState = await _jsModule.InvokeAsync<ThemeState>("setTheme", themeName, transitionOptions);
+                var newState = await _jsModule.InvokeAsync<ThemeState>("setTheme", themeName);
                 State = newState;
                 return true;
             }
@@ -157,40 +136,10 @@ namespace BlazorThemes.Services
             }
         }
 
-        public async Task<bool> SetThemeWithTransitionAsync(string themeName, ThemeTransitionType transitionType, int? duration = null)
-        {
-            var options = new ThemeTransitionOptions
-            {
-                Type = transitionType.ToString().ToLower(),
-                Duration = duration,
-                TargetTheme = themeName
-            };
-
-            return await SetThemeAsync(themeName, options);
-        }
-
-        public async Task<bool> SetThemeWithRippleAsync(string themeName, double clickX, double clickY)
-        {
-            var options = new ThemeTransitionOptions
-            {
-                Type = "ripple",
-                TargetTheme = themeName,
-                ClickPosition = new ThemeClickPosition { X = clickX, Y = clickY }
-            };
-
-            return await SetThemeAsync(themeName, options);
-        }
-
-        public async Task<bool> ToggleThemeAsync(ThemeTransitionOptions? transitionOptions = null)
+        public async Task<bool> ToggleThemeAsync()
         {
             var newTheme = ResolvedTheme == "light" ? "dark" : "light";
-            return await SetThemeAsync(newTheme, transitionOptions);
-        }
-
-        public async Task<bool> ToggleThemeWithTransitionAsync(ThemeTransitionType transitionType, int? duration = null)
-        {
-            var newTheme = ResolvedTheme == "light" ? "dark" : "light";
-            return await SetThemeWithTransitionAsync(newTheme, transitionType, duration);
+            return await SetThemeAsync(newTheme);
         }
 
         public async Task<bool> SetSystemThemeAsync()
@@ -315,24 +264,6 @@ namespace BlazorThemes.Services
             return await SetScheduleAsync(config);
         }
 
-        public async Task<bool> SetTransitionTypeAsync(ThemeTransitionType transitionType, int? duration = null)
-        {
-            if (_jsModule is null) return false;
-
-            try
-            {
-                var newState = await _jsModule.InvokeAsync<ThemeState>("setTransitionType",
-                    transitionType.ToString().ToLower(), duration);
-                State = newState;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Failed to set transition type: {ex.Message}");
-                return false;
-            }
-        }
-
         public async Task RefreshStateAsync()
         {
             if (_jsModule is null) return;
@@ -371,14 +302,9 @@ namespace BlazorThemes.Services
             return themes[currentIndex == 0 ? themes.Length - 1 : currentIndex - 1];
         }
 
-        public async Task CycleThemeAsync(ThemeTransitionOptions? transitionOptions = null)
+        public async Task CycleThemeAsync()
         {
-            await SetThemeAsync(GetNextTheme(), transitionOptions);
-        }
-
-        public async Task CycleThemeWithTransitionAsync(ThemeTransitionType transitionType, int? duration = null)
-        {
-            await SetThemeWithTransitionAsync(GetNextTheme(), transitionType, duration);
+            await SetThemeAsync(GetNextTheme());
         }
 
         // Debounced theme operations
@@ -460,15 +386,7 @@ namespace BlazorThemes.Services
         [JSInvokable]
         public Task OnThemeChangedCallback(ThemeState newState)
         {
-            var wasTransitioning = State.IsTransitioning;
             State = newState;
-
-            // Fire transition state change event if transition state changed
-            if (wasTransitioning != newState.IsTransitioning)
-            {
-                OnTransitionStateChanged?.Invoke(newState.IsTransitioning);
-            }
-
             OnThemeChanged?.Invoke(newState);
             return Task.CompletedTask;
         }
@@ -483,33 +401,91 @@ namespace BlazorThemes.Services
 
         public async ValueTask DisposeAsync()
         {
+            await _lifecycleSemaphore.WaitAsync();
+
             try
             {
+                if (_disposed) return;
+                _disposed = true;
+
                 _debounceTimer?.Dispose();
+                _debounceTimer = null;
+                await DisposeInteropResourcesAsync();
+            }
+            finally
+            {
+                _lifecycleSemaphore.Release();
+            }
+        }
 
-                if (_themeSubscription is not null)
-                {
-                    await _themeSubscription.InvokeVoidAsync("dispose");
-                    await _themeSubscription.DisposeAsync();
-                }
+        private async ValueTask DisposeInteropResourcesAsync()
+        {
+            var themeSubscription = _themeSubscription;
+            _themeSubscription = null;
+            await DisposeSubscriptionAsync(themeSubscription);
 
-                if (_systemThemeSubscription is not null)
-                {
-                    await _systemThemeSubscription.InvokeVoidAsync("dispose");
-                    await _systemThemeSubscription.DisposeAsync();
-                }
+            var systemThemeSubscription = _systemThemeSubscription;
+            _systemThemeSubscription = null;
+            await DisposeSubscriptionAsync(systemThemeSubscription);
 
-                _dotNetRef?.Dispose();
+            _dotNetRef?.Dispose();
+            _dotNetRef = null;
 
-                if (_jsModule is not null)
-                {
-                    await _jsModule.InvokeVoidAsync("destroy");
-                    await _jsModule.DisposeAsync();
-                }
+            var jsModule = _jsModule;
+            _jsModule = null;
+            if (jsModule is null) return;
+
+            try
+            {
+                await jsModule.InvokeVoidAsync("destroy");
+            }
+            catch (JSDisconnectedException)
+            {
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Error disposing BlazorThemesService: {ex.Message}");
+                Console.WriteLine($"Failed to destroy the theme JavaScript module: {ex.Message}");
+            }
+
+            try
+            {
+                await jsModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Failed to dispose the theme JavaScript module: {ex.Message}");
+            }
+        }
+
+        private static async ValueTask DisposeSubscriptionAsync(IJSObjectReference? subscription)
+        {
+            if (subscription is null) return;
+
+            try
+            {
+                await subscription.InvokeVoidAsync("dispose");
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Failed to unsubscribe from theme changes: {ex.Message}");
+            }
+
+            try
+            {
+                await subscription.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Failed to dispose a theme subscription: {ex.Message}");
             }
         }
     }
@@ -517,31 +493,13 @@ namespace BlazorThemes.Services
     // Extension methods for easier theme management
     public static class BlazorThemesServiceExtensions
     {
-        public static async Task<bool> SetLightThemeAsync(this BlazorThemesService service, ThemeTransitionOptions? options = null)
-            => await service.SetThemeAsync("light", options);
+        public static async Task<bool> SetLightThemeAsync(this BlazorThemesService service)
+            => await service.SetThemeAsync("light");
 
-        public static async Task<bool> SetDarkThemeAsync(this BlazorThemesService service, ThemeTransitionOptions? options = null)
-            => await service.SetThemeAsync("dark", options);
+        public static async Task<bool> SetDarkThemeAsync(this BlazorThemesService service)
+            => await service.SetThemeAsync("dark");
 
-        public static async Task<bool> EnableAutoThemeAsync(this BlazorThemesService service, ThemeTransitionOptions? options = null)
-            => await service.SetThemeAsync("auto", options);
-
-        public static async Task<bool> SetLightThemeWithTransitionAsync(this BlazorThemesService service, ThemeTransitionType transition, int? duration = null)
-            => await service.SetThemeWithTransitionAsync("light", transition, duration);
-
-        public static async Task<bool> SetDarkThemeWithTransitionAsync(this BlazorThemesService service, ThemeTransitionType transition, int? duration = null)
-            => await service.SetThemeWithTransitionAsync("dark", transition, duration);
-
-        public static async Task<bool> FadeToLightAsync(this BlazorThemesService service, int duration = 300)
-            => await service.SetThemeWithTransitionAsync("light", ThemeTransitionType.Fade, duration);
-
-        public static async Task<bool> FadeToDarkAsync(this BlazorThemesService service, int duration = 300)
-            => await service.SetThemeWithTransitionAsync("dark", ThemeTransitionType.Fade, duration);
-
-        public static async Task<bool> SlideToThemeAsync(this BlazorThemesService service, string theme, int duration = 300)
-            => await service.SetThemeWithTransitionAsync(theme, ThemeTransitionType.Slide, duration);
-
-        public static async Task<bool> BlurToThemeAsync(this BlazorThemesService service, string theme, int duration = 300)
-            => await service.SetThemeWithTransitionAsync(theme, ThemeTransitionType.Blur, duration);
+        public static async Task<bool> EnableAutoThemeAsync(this BlazorThemesService service)
+            => await service.SetThemeAsync("auto");
     }
 }

@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <_BlazorThemesTailwindAdapterSource>$(MSBuildThisFileDirectory)BlazorThemes.Tailwind.css</_BlazorThemesTailwindAdapterSource>
+    <_BlazorThemesTailwindAdapterDestination>$(MSBuildProjectDirectory)/obj/BlazorThemes/Tailwind/BlazorThemes.Tailwind.css</_BlazorThemesTailwindAdapterDestination>
+  </PropertyGroup>
+
+  <Target Name="_StageBlazorThemesTailwindAdapter"
+          BeforeTargets="PrepareForBuild"
+          Condition="'$(DesignTimeBuild)' != 'true' and Exists('$(_BlazorThemesTailwindAdapterSource)')">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(_BlazorThemesTailwindAdapterDestination)'))" />
+    <Copy SourceFiles="$(_BlazorThemesTailwindAdapterSource)"
+          DestinationFiles="$(_BlazorThemesTailwindAdapterDestination)"
+          SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_BlazorThemesTailwindAdapterDestination)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -43,12 +43,9 @@ namespace BlazorThemes.Extensions
                 opts.AttributeName = options.AttributeName;
                 opts.EnableSystem = options.EnableSystem;
                 opts.EnableColorScheme = options.EnableColorScheme;
-                opts.DisableTransitionOnChange = options.DisableTransitionOnChange;
                 opts.ForcedTheme = options.ForcedTheme;
                 opts.Nonce = options.Nonce;
                 opts.DebounceDelay = options.DebounceDelay;
-                opts.TransitionDuration = options.TransitionDuration;
-                opts.TransitionType = options.TransitionType;
                 opts.EnableScheduling = options.EnableScheduling;
                 opts.ScheduleConfig = options.ScheduleConfig;
             });
@@ -90,9 +87,6 @@ namespace BlazorThemes.Extensions
                     case ThemePreset.Scheduled:
                         ConfigureScheduledPreset(options);
                         break;
-                    case ThemePreset.Animated:
-                        ConfigureAnimatedPreset(options);
-                        break;
                     case ThemePreset.MultiTheme:
                         ConfigureMultiThemePreset(options);
                         break;
@@ -110,8 +104,6 @@ namespace BlazorThemes.Extensions
             options.Themes = new[] { "light", "dark" };
             options.EnableSystem = true;
             options.EnableColorScheme = true;
-            options.DisableTransitionOnChange = true;
-            options.TransitionType = "none";
         }
 
         private static void ConfigureEnhancedPreset(ThemeOptions options)
@@ -119,9 +111,6 @@ namespace BlazorThemes.Extensions
             options.Themes = new[] { "light", "dark", "auto" };
             options.EnableSystem = true;
             options.EnableColorScheme = true;
-            options.DisableTransitionOnChange = false;
-            options.TransitionType = "fade";
-            options.TransitionDuration = 300;
             options.DebounceDelay = 150;
         }
 
@@ -137,22 +126,12 @@ namespace BlazorThemes.Extensions
             };
         }
 
-        private static void ConfigureAnimatedPreset(ThemeOptions options)
-        {
-            ConfigureEnhancedPreset(options);
-            options.TransitionType = "ripple";
-            options.TransitionDuration = 500;
-        }
-
         private static void ConfigureMultiThemePreset(ThemeOptions options)
         {
             options.Themes = new[] { "light", "dark", "sepia", "high-contrast", "auto" };
             options.CustomThemes = new[] { "sepia", "high-contrast" };
             options.EnableSystem = true;
             options.EnableColorScheme = true;
-            options.DisableTransitionOnChange = false;
-            options.TransitionType = "fade";
-            options.TransitionDuration = 250;
             options.DebounceDelay = 100;
         }
     }
@@ -164,7 +143,6 @@ namespace BlazorThemes.Extensions
         Basic, 
         Enhanced,
         Scheduled,
-        Animated,
         MultiTheme
     }
 }

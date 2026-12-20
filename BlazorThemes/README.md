@@ -3,7 +3,7 @@
 
 ---
 
-BlazorThemes is a comprehensive theme management solution for Blazor applications that provides advanced features like smooth transitions, theme scheduling, custom themes, and system integration.
+BlazorThemes is a comprehensive theme management solution for Blazor applications that provides theme scheduling, custom themes, and system integration.
 
 ## ✨ Features
 
@@ -12,11 +12,6 @@ BlazorThemes is a comprehensive theme management solution for Blazor application
 - **Custom Themes**: Create and manage your own themes with custom CSS properties
 - **System Integration**: Respects OS-level theme preferences
 - **Cross-tab Synchronization**: Theme changes sync across browser tabs
-
-### 🎬 **Transitions & Effects**
-- **Smooth Transitions**: Fade, slide, ripple, and blur transitions between themes
-- **Advanced Effects**: Ripple transitions with click position tracking
-- **Optimized Performance**: Debounced updates for frequent theme changes
 
 ### ⏰ **Smart Scheduling**
 - **Time-based Scheduling**: Automatically switch themes based on time of day
@@ -43,7 +38,6 @@ Add the service to your `Program.cs`:
 builder.Services.AddBlazorThemes(options => {
     options.Themes = new[] { "light", "dark", "auto" };
     options.EnableSystem = true;
-    options.TransitionType = "fade";
 });
 ```
 
@@ -127,23 +121,6 @@ var customThemeConfig = new Dictionary<string, string>
 };
 
 await ThemesService.AddCustomThemeAsync("midnight", customThemeConfig);
-```
-
-### 🎬 Theme Transitions
-Add smooth visual transitions between theme changes:
-
-```csharp
-// Fade transition (smooth and elegant)
-await ThemesService.SetThemeWithTransitionAsync("dark", ThemeTransitionType.Fade);
-
-// Slide transition (dynamic movement)
-await ThemesService.SetThemeWithTransitionAsync("light", ThemeTransitionType.Slide);
-
-// Ripple transition at click position (interactive)
-await ThemesService.SetThemeWithRippleAsync("light", e.ClientX, e.ClientY);
-
-// Blur transition (modern effect)
-await ThemesService.SetThemeWithTransitionAsync("auto", ThemeTransitionType.Blur);
 ```
 
 ### ⏰ Theme Scheduling
@@ -255,6 +232,10 @@ Add CSS variables for your theme:
 
 ---
 
+## Tailwind CSS v4 (Optional)
+
+Use the optional Tailwind adapter for semantic color utilities and a `dark:` variant driven by BlazorThemes' resolved theme. See the [Tailwind CSS v4 integration guide](Tailwind/README.md) for installation, adapter import, early theme setup, and custom theme examples.
+
 ## 🧩 Component Structure
 
 ### Theme Provider Configuration
@@ -265,8 +246,6 @@ Add CSS variables for your theme:
     EnableScheduling="true"
     LightStartTime="06:00"
     DarkStartTime="18:00"
-    DefaultTransition="ThemeTransitionType.Fade"
-    TransitionDuration="300ms"
     EnableCrossTabs="true">
     
     <!-- Your application content -->
@@ -299,13 +278,11 @@ Access theme services throughout your component tree:
 
 | Method | Parameters | Description |
 |--------|------------|-------------|
-| `SetThemeAsync` | `theme`, `options?` | Set theme with optional transition effects |
-| `ToggleThemeAsync` | `options?` | Toggle between light/dark themes |
+| `SetThemeAsync` | `theme` | Set the active theme |
+| `ToggleThemeAsync` | - | Toggle between light/dark themes |
 | `AddCustomThemeAsync` | `name`, `config` | Add custom theme with CSS variables |
 | `RemoveCustomThemeAsync` | `name` | Remove a custom theme |
-| `SetThemeWithTransitionAsync` | `theme`, `type` | Change theme with specific transition |
-| `SetThemeWithRippleAsync` | `theme`, `x`, `y` | Change theme with ripple effect |
-| `CycleThemesAsync` | `options?` | Cycle through available themes |
+| `CycleThemeAsync` | - | Cycle through available themes |
 | `EnableSchedulingAsync` | `enable` | Enable/disable time-based scheduling |
 | `SetScheduleAsync` | `lightStart`, `darkStart` | Configure schedule times |
 | `ForceThemeAsync` | `theme` | Force a specific theme |
@@ -323,11 +300,9 @@ Access theme services throughout your component tree:
 | `Themes` | `string[]` | Available built-in themes |
 | `CustomThemes` | `string[]` | Available custom theme names |
 | `ForcedTheme` | `string?` | Currently forced theme |
-| `IsTransitioning` | `bool` | Whether a transition is in progress |
 | `SchedulingEnabled` | `bool` | Whether scheduling is active |
 | `ScheduleConfig` | `ScheduleConfig` | Current scheduling configuration |
 | `LastChanged` | `DateTime` | When theme was last changed |
-| `TransitionDuration` | `TimeSpan` | Current transition duration |
 
 ### ⚙️ Configuration Options
 
@@ -336,8 +311,6 @@ Access theme services throughout your component tree:
 | `Themes` | `string[]` | `["light", "dark", "auto"]` | Available themes |
 | `DefaultTheme` | `string` | `"light"` | Default theme on first load |
 | `EnableSystem` | `bool` | `true` | Respect OS theme preferences |
-| `TransitionType` | `string` | `"fade"` | Default transition effect |
-| `TransitionDuration` | `string` | `"300ms"` | Transition duration |
 | `EnableCrossTabs` | `bool` | `true` | Sync themes across browser tabs |
 | `StorageKey` | `string` | `"blazor-themes"` | LocalStorage key |
 | `EnableScheduling` | `bool` | `false` | Enable time-based scheduling |
@@ -373,20 +346,6 @@ Here's a complete example of a theme-aware component:
         </button>
     </div>
     
-    <!-- Transition Effects -->
-    <div class="transition-controls">
-        <h3>Transition Effects</h3>
-        <button @onclick='() => SetThemeWithTransition("dark", "fade")'>
-            🌅 Fade to Dark
-        </button>
-        <button @onclick='() => SetThemeWithTransition("light", "slide")'>
-            ⬅️ Slide to Light
-        </button>
-        <button @onclick="(e) => SetThemeWithRipple("auto", e)">
-            💫 Ripple Effect
-        </button>
-    </div>
-    
     <!-- Theme Information -->
     <div class="theme-info">
         <h3>Current Theme State</h3>
@@ -394,7 +353,6 @@ Here's a complete example of a theme-aware component:
             <li><strong>Selected:</strong> @currentState?.Theme</li>
             <li><strong>Applied:</strong> @currentState?.ResolvedTheme</li>
             <li><strong>System:</strong> @currentState?.SystemTheme</li>
-            <li><strong>Transitioning:</strong> @currentState?.IsTransitioning</li>
             <li><strong>Last Changed:</strong> @currentState?.LastChanged.ToString("HH:mm:ss")</li>
         </ul>
     </div>
@@ -417,16 +375,6 @@ Here's a complete example of a theme-aware component:
     private async Task ToggleTheme()
     {
         await ThemesService.ToggleThemeAsync();
-    }
-    
-    private async Task SetThemeWithTransition(string theme, string transition)
-    {
-        await ThemesService.SetThemeWithTransitionAsync(theme, transition);
-    }
-    
-    private async Task SetThemeWithRipple(string theme, MouseEventArgs e)
-    {
-        await ThemesService.SetThemeWithRippleAsync(theme, e.ClientX, e.ClientY);
     }
     
     private void HandleThemeChanged(ThemeState state)

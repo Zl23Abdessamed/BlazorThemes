@@ -4,9 +4,9 @@
 @inject BlazorThemesService BlazorThemesService
 @namespace BlazorThemes.Components
 
-<CascadingValue Value="BlazorThemesService" Name="BlazorThemesService">
+<CascadingValue Value="BlazorThemesService" Name="BlazorThemesService" IsFixed="true">
     <CascadingValue Value="@BlazorThemesService.State" Name="ThemeState">
-        @if (IsInitialized)
+        @if (_isInitialized)
         {
             <ErrorBoundary>
                 @ChildContent
@@ -34,13 +34,13 @@
     [Parameter] public EventCallback OnProviderInitialized { get; set; }
 
     // Enhanced parameters
-    [Parameter] public bool EnableScheduling { get; set; } = false;
-    [Parameter] public string LightStartTime { get; set; } = "06:00";
-    [Parameter] public string DarkStartTime { get; set; } = "18:00";
-    [Parameter] public int DebounceDelay { get; set; } = 150;
+    [Parameter] public bool? EnableScheduling { get; set; }
+    [Parameter] public string? LightStartTime { get; set; }
+    [Parameter] public string? DarkStartTime { get; set; }
+    [Parameter] public int? DebounceDelay { get; set; }
 
-    private bool IsInitialized { get; set; }
-    private bool _initializationStarted;
+    private bool _isInitialized;
+    private volatile bool _disposed;
 
     protected override void OnInitialized()
     {
@@ -50,29 +50,15 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _initializationStarted)
+        if (!firstRender)
         {
             return;
         }
 
-        _initializationStarted = true;
-
-        var options = Options ?? new ThemeOptions();
-        options.EnableScheduling = EnableScheduling;
-        options.DebounceDelay = DebounceDelay;
-
-        if (EnableScheduling)
-        {
-            options.ScheduleConfig = new ThemeScheduleConfig
-            {
-                LightStart = LightStartTime,
-                DarkStart = DarkStartTime,
-                Timezone = "local"
-            };
-        }
+        var options = CreateEffectiveOptions();
 
         await BlazorThemesService.InitializeAsync(options);
-        IsInitialized = true;
+        _isInitialized = true;
         StateHasChanged();
 
         if (OnProviderInitialized.HasDelegate)
@@ -81,34 +67,132 @@
         }
     }
 
-    private async void HandleThemeChanged(ThemeState state)
+    private ThemeOptions CreateEffectiveOptions()
     {
-        await InvokeAsync(async () =>
-        {
-            StateHasChanged();
-            if (OnThemeChanged.HasDelegate)
+        var source = Options;
+        var options = source is null
+            ? new ThemeOptions()
+            : new ThemeOptions
             {
-                await OnThemeChanged.InvokeAsync(state);
+                Themes = source.Themes?.ToArray() ?? new ThemeOptions().Themes,
+                CustomThemes = source.CustomThemes?.ToArray() ?? Array.Empty<string>(),
+                StorageKey = source.StorageKey,
+                AttributeName = source.AttributeName,
+                EnableSystem = source.EnableSystem,
+                EnableColorScheme = source.EnableColorScheme,
+                ForcedTheme = source.ForcedTheme,
+                Nonce = source.Nonce,
+                DebounceDelay = source.DebounceDelay,
+                EnableScheduling = source.EnableScheduling,
+                ScheduleConfig = source.ScheduleConfig is null
+                    ? null
+                    : new ThemeScheduleConfig
+                    {
+                        LightStart = source.ScheduleConfig.LightStart,
+                        DarkStart = source.ScheduleConfig.DarkStart,
+                        Timezone = source.ScheduleConfig.Timezone
+                    }
+            };
+
+        if (EnableScheduling.HasValue)
+        {
+            options.EnableScheduling = EnableScheduling.Value;
+        }
+
+        if (DebounceDelay.HasValue)
+        {
+            options.DebounceDelay = DebounceDelay.Value;
+        }
+
+        if (LightStartTime is not null || DarkStartTime is not null)
+        {
+            options.ScheduleConfig ??= new ThemeScheduleConfig();
+
+            if (LightStartTime is not null)
+            {
+                if (ThemeScheduleValidator.IsValidTime(LightStartTime))
+                {
+                    options.ScheduleConfig.LightStart = LightStartTime;
+                }
+                else
+                {
+                    Console.WriteLine("Ignoring invalid LightStartTime; expected H:mm or HH:mm.");
+                }
             }
-        });
+
+            if (DarkStartTime is not null)
+            {
+                if (ThemeScheduleValidator.IsValidTime(DarkStartTime))
+                {
+                    options.ScheduleConfig.DarkStart = DarkStartTime;
+                }
+                else
+                {
+                    Console.WriteLine("Ignoring invalid DarkStartTime; expected H:mm or HH:mm.");
+                }
+            }
+        }
+
+        return options;
     }
 
-    private async void HandleSystemThemeChanged(string systemTheme)
+    private void HandleThemeChanged(ThemeState state)
     {
-        await InvokeAsync(async () =>
+        if (_disposed) return;
+        _ = HandleThemeChangedAsync(state);
+    }
+
+    private async Task HandleThemeChangedAsync(ThemeState state)
+    {
+        try
         {
-            StateHasChanged();
-            if (OnSystemThemeChanged.HasDelegate)
+            await InvokeAsync(async () =>
             {
-                await OnSystemThemeChanged.InvokeAsync(systemTheme);
-            }
-        });
+                if (_disposed) return;
+                StateHasChanged();
+                if (OnThemeChanged.HasDelegate)
+                {
+                    await OnThemeChanged.InvokeAsync(state);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Theme change callback failed: {ex.Message}");
+        }
+    }
+
+    private void HandleSystemThemeChanged(string systemTheme)
+    {
+        if (_disposed) return;
+        _ = HandleSystemThemeChangedAsync(systemTheme);
+    }
+
+    private async Task HandleSystemThemeChangedAsync(string systemTheme)
+    {
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                if (_disposed) return;
+                StateHasChanged();
+                if (OnSystemThemeChanged.HasDelegate)
+                {
+                    await OnSystemThemeChanged.InvokeAsync(systemTheme);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"System theme change callback failed: {ex.Message}");
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
         try
         {
+            _disposed = true;
             BlazorThemesService.OnThemeChanged -= HandleThemeChanged;
             BlazorThemesService.OnSystemThemeChanged -= HandleSystemThemeChanged;
 

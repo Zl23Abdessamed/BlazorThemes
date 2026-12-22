@@ -86,6 +86,8 @@ The default semantic tokens are also available to non-Tailwind consumers after t
 
 The provider defers JavaScript-dependent initialization until its first interactive render, so a normal Blazor Web App can keep prerendering enabled. During static prerendering, the provider renders its loading content; the early resolver independently applies the saved or system-resolved theme before the stylesheet. When the interactive runtime attaches, the provider initializes the service and theme controls become available. A static-SSR-only page has no interactive runtime and therefore cannot provide interactive theme switching.
 
+Use one `BlazorThemesProvider` per page. The browser-side theme engine is a singleton, and initializing another provider replaces its existing subscriptions.
+
 ## Custom themes
 
 Custom themes can provide token values through the existing custom-theme dictionary:

@@ -2,25 +2,16 @@
 
 	<PropertyGroup>
 		<!-- Target Framework -->
-		<TargetFrameworks>net10.0</TargetFrameworks>
+		<TargetFramework>net10.0</TargetFramework>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
-
-		<!-- Razor Compilation -->
-		<RazorCompileOnBuild>true</RazorCompileOnBuild>
-		<RazorCompileOnPublish>true</RazorCompileOnPublish>
-		<EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
 
 		<!-- NuGet Package Metadata -->
 		<PackageId>BlazorThemes</PackageId>
 		<Version>1.0.1</Version>
 		<Authors>Zalla Abdessamed</Authors>
-		<Description>
-			BlazorThemes: A flexible and extensible theme switcher for Blazor applications, with support for system themes and scheduling.
-		</Description>
-		<PackageTags>
-			razor;class-library;ui;themes;modern;blazor;component;net10;customizable
-		</PackageTags>
+		<Description>BlazorThemes: A flexible and extensible theme switcher for Blazor applications, with support for system themes and scheduling.</Description>
+		<PackageTags>razor;class-library;ui;themes;modern;blazor;component;net10;customizable</PackageTags>
 
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageReadmeFile>README.md</PackageReadmeFile>

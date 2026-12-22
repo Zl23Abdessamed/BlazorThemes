@@ -54,6 +54,8 @@ Add the theme provider to your root component:
 </BlazorThemesProvider>
 ```
 
+Use a single `BlazorThemesProvider` per page. The browser-side theme engine is a singleton, so initializing another provider can replace the existing engine's subscriptions.
+
 ---
 
 ## 🚀 Basic Usage

@@ -26,8 +26,18 @@ namespace BlazorThemes.Extensions
         {
             services.AddScoped<BlazorThemesService>();
             services.Configure<ThemeOptions>(opts =>
-                configuration.GetSection(sectionName).Bind(opts)
-            );
+            {
+                var section = configuration.GetSection(sectionName);
+                var themesSection = section.GetSection(nameof(ThemeOptions.Themes));
+                if (themesSection.Exists())
+                {
+                    opts.Themes = Array.Empty<string>();
+                }
+
+                section.Bind(opts);
+                opts.Themes = opts.Themes?.Distinct(StringComparer.Ordinal).ToArray()
+                    ?? Array.Empty<string>();
+            });
             return services;
         }
 
@@ -62,8 +72,9 @@ namespace BlazorThemes.Extensions
             {
                 configureOptions(options);
 
-                if (configureScheduling != null && options.ScheduleConfig != null)
+                if (configureScheduling != null)
                 {
+                    options.ScheduleConfig ??= new ThemeScheduleConfig();
                     configureScheduling(options.ScheduleConfig);
                 }
             });
@@ -101,17 +112,17 @@ namespace BlazorThemes.Extensions
 
         private static void ConfigureBasicPreset(ThemeOptions options)
         {
-            options.Themes = new[] { "light", "dark" };
+            options.Themes = new[] { ThemeNames.Light, ThemeNames.Dark };
             options.EnableSystem = true;
             options.EnableColorScheme = true;
         }
 
         private static void ConfigureEnhancedPreset(ThemeOptions options)
         {
-            options.Themes = new[] { "light", "dark", "auto" };
+            options.Themes = new[] { ThemeNames.Light, ThemeNames.Dark, ThemeNames.Auto };
             options.EnableSystem = true;
             options.EnableColorScheme = true;
-            options.DebounceDelay = 150;
+            options.DebounceDelay = ThemeNames.DefaultDebounceDelay;
         }
 
         private static void ConfigureScheduledPreset(ThemeOptions options)
@@ -120,15 +131,22 @@ namespace BlazorThemes.Extensions
             options.EnableScheduling = true;
             options.ScheduleConfig = new ThemeScheduleConfig
             {
-                LightStart = "06:00",
-                DarkStart = "18:00",
-                Timezone = "local"
+                LightStart = ThemeNames.DefaultLightStart,
+                DarkStart = ThemeNames.DefaultDarkStart,
+                Timezone = ThemeNames.LocalTimezone
             };
         }
 
         private static void ConfigureMultiThemePreset(ThemeOptions options)
         {
-            options.Themes = new[] { "light", "dark", "sepia", "high-contrast", "auto" };
+            options.Themes = new[]
+            {
+                ThemeNames.Light,
+                ThemeNames.Dark,
+                "sepia",
+                "high-contrast",
+                ThemeNames.Auto
+            };
             options.CustomThemes = new[] { "sepia", "high-contrast" };
             options.EnableSystem = true;
             options.EnableColorScheme = true;

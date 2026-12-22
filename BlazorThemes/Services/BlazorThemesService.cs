@@ -3,42 +3,6 @@
 
 namespace BlazorThemes.Services
 {
-    public class ThemeState
-    {
-        public string Theme { get; set; } = "light";
-        public string ResolvedTheme { get; set; } = "light";
-        public string SystemTheme { get; set; } = "light";
-        public string[] Themes { get; set; } = Array.Empty<string>();
-        public string? ForcedTheme { get; set; }
-        public bool EnableSystem { get; set; } = true;
-        public string[] CustomThemes { get; set; } = Array.Empty<string>();
-        public bool SchedulingEnabled { get; set; }
-        public ThemeScheduleConfig ScheduleConfig { get; set; } = new();
-    }
-
-    public class ThemeScheduleConfig
-    {
-        public string LightStart { get; set; } = "06:00";
-        public string DarkStart { get; set; } = "18:00";
-        public string Timezone { get; set; } = "local";
-    }
-
-    public class ThemeOptions
-    {
-        public string[] Themes { get; set; } = new[] { "light", "dark", "auto" };
-        public string[] CustomThemes { get; set; } = Array.Empty<string>();
-        public string StorageKey { get; set; } = "theme";
-        public string AttributeName { get; set; } = "data-theme";
-        public bool EnableSystem { get; set; } = true;
-        public bool EnableColorScheme { get; set; } = true;
-        public string? ForcedTheme { get; set; }
-        public string? Nonce { get; set; }
-
-        public int DebounceDelay { get; set; } = 150;
-        public bool EnableScheduling { get; set; } = false;
-        public ThemeScheduleConfig? ScheduleConfig { get; set; }
-    }
-
     public class BlazorThemesService : IAsyncDisposable
     {
         private readonly IJSRuntime _jsRuntime;
@@ -47,11 +11,17 @@ namespace BlazorThemes.Services
         private IJSObjectReference? _themeSubscription;
         private IJSObjectReference? _systemThemeSubscription;
         private readonly SemaphoreSlim _lifecycleSemaphore = new(1, 1);
-        private bool _initialized;
-        private bool _disposed;
-        private Timer? _debounceTimer;
+        private volatile bool _initialized;
+        private volatile bool _disposed;
+        private readonly object _debounceLock = new();
+        private CancellationTokenSource? _debounceCancellation;
 
         public ThemeState State { get; private set; } = new();
+
+        /// <summary>
+        /// Gets the options supplied during initialization. <see cref="State"/> is the live theme
+        /// state and may change independently.
+        /// </summary>
         public ThemeOptions Options { get; private set; } = new();
 
         // Events
@@ -65,10 +35,12 @@ namespace BlazorThemes.Services
         public string SystemTheme => State.SystemTheme;
         public IEnumerable<string> AvailableThemes => State.Themes;
         public string? ForcedTheme => State.ForcedTheme;
-        public bool IsSystemTheme => CurrentTheme == "auto" || string.IsNullOrEmpty(CurrentTheme);
-        public bool IsDarkTheme => ResolvedTheme == "dark";
-        public bool IsLightTheme => ResolvedTheme == "light";
+        public bool IsSystemTheme => CurrentTheme == ThemeNames.Auto || string.IsNullOrEmpty(CurrentTheme);
+        public bool IsDarkTheme => ResolvedTheme == ThemeNames.Dark;
+        public bool IsLightTheme => ResolvedTheme == ThemeNames.Light;
         public bool IsSchedulingEnabled => State.SchedulingEnabled;
+
+        private bool IsReady => _initialized && _jsModule is not null && !_disposed;
 
         public BlazorThemesService(IJSRuntime jsRuntime)
         {
@@ -78,6 +50,7 @@ namespace BlazorThemes.Services
         public async Task InitializeAsync(ThemeOptions? options = null)
         {
             await _lifecycleSemaphore.WaitAsync();
+            var raiseInitialized = false;
 
             try
             {
@@ -103,7 +76,7 @@ namespace BlazorThemes.Services
                         "subscribeToSystemTheme", _dotNetRef, nameof(OnSystemThemeChangedCallback));
 
                     _initialized = true;
-                    OnInitialized?.Invoke();
+                    raiseInitialized = true;
                 }
                 catch (Exception ex)
                 {
@@ -117,15 +90,31 @@ namespace BlazorThemes.Services
             {
                 _lifecycleSemaphore.Release();
             }
+
+            if (raiseInitialized)
+            {
+                try
+                {
+                    OnInitialized?.Invoke();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Theme service initialization subscriber failed: {ex.Message}");
+                }
+            }
         }
 
-        public async Task<bool> SetThemeAsync(string themeName)
+        public Task<bool> SetThemeAsync(string themeName)
+            => SetThemeAsync(themeName, immediate: false);
+
+        private async Task<bool> SetThemeAsync(string themeName, bool immediate)
         {
-            if (_jsModule is null || !_initialized) return false;
+            if (!IsReady || !IsThemeAvailable(themeName)) return false;
 
             try
             {
-                var newState = await _jsModule.InvokeAsync<ThemeState>("setTheme", themeName);
+                var newState = await _jsModule!.InvokeAsync<ThemeState?>("setTheme", themeName, immediate);
+                if (newState is null) return false;
                 State = newState;
                 return true;
             }
@@ -136,24 +125,24 @@ namespace BlazorThemes.Services
             }
         }
 
-        public async Task<bool> ToggleThemeAsync()
+        public Task<bool> ToggleThemeAsync()
         {
-            var newTheme = ResolvedTheme == "light" ? "dark" : "light";
-            return await SetThemeAsync(newTheme);
+            var newTheme = ResolvedTheme == ThemeNames.Light ? ThemeNames.Dark : ThemeNames.Light;
+            return SetThemeAsync(newTheme);
         }
 
-        public async Task<bool> SetSystemThemeAsync()
+        public Task<bool> SetSystemThemeAsync()
         {
-            return await SetThemeAsync("auto");
+            return SetThemeAsync(ThemeNames.Auto);
         }
 
         public async Task<bool> AddCustomThemeAsync(string themeName, Dictionary<string, string>? themeConfig = null)
         {
-            if (_jsModule is null) return false;
+            if (!IsReady) return false;
 
             try
             {
-                var result = await _jsModule.InvokeAsync<bool>("addCustomTheme", themeName, themeConfig ?? new Dictionary<string, string>());
+                var result = await _jsModule!.InvokeAsync<bool>("addCustomTheme", themeName, themeConfig ?? new Dictionary<string, string>());
                 if (result)
                 {
                     await RefreshStateAsync();
@@ -169,11 +158,11 @@ namespace BlazorThemes.Services
 
         public async Task<bool> RemoveCustomThemeAsync(string themeName)
         {
-            if (_jsModule is null) return false;
+            if (!IsReady) return false;
 
             try
             {
-                var result = await _jsModule.InvokeAsync<bool>("removeCustomTheme", themeName);
+                var result = await _jsModule!.InvokeAsync<bool>("removeCustomTheme", themeName);
                 if (result)
                 {
                     await RefreshStateAsync();
@@ -189,20 +178,21 @@ namespace BlazorThemes.Services
 
         public async Task<bool> ForceThemeAsync(string? theme)
         {
-            if (_jsModule is null) return false;
+            if (!IsReady || (theme is not null && !IsThemeAvailable(theme))) return false;
 
             try
             {
-                ThemeState newState;
+                ThemeState? newState;
                 if (string.IsNullOrEmpty(theme))
                 {
-                    newState = await _jsModule.InvokeAsync<ThemeState>("clearForcedTheme");
+                    newState = await _jsModule!.InvokeAsync<ThemeState?>("clearForcedTheme");
                 }
                 else
                 {
-                    newState = await _jsModule.InvokeAsync<ThemeState>("forceTheme", theme);
+                    newState = await _jsModule!.InvokeAsync<ThemeState?>("forceTheme", theme);
                 }
 
+                if (newState is null) return false;
                 State = newState;
                 return true;
             }
@@ -213,18 +203,18 @@ namespace BlazorThemes.Services
             }
         }
 
-        public async Task ClearForcedThemeAsync()
+        public Task ClearForcedThemeAsync()
         {
-            await ForceThemeAsync(null);
+            return ForceThemeAsync(null);
         }
 
         public async Task<bool> EnableSchedulingAsync(bool enable = true)
         {
-            if (_jsModule is null) return false;
+            if (!IsReady) return false;
 
             try
             {
-                var newState = await _jsModule.InvokeAsync<ThemeState>("enableScheduling", enable);
+                var newState = await _jsModule!.InvokeAsync<ThemeState>("enableScheduling", enable);
                 State = newState;
                 return true;
             }
@@ -237,11 +227,17 @@ namespace BlazorThemes.Services
 
         public async Task<bool> SetScheduleAsync(ThemeScheduleConfig scheduleConfig)
         {
-            if (_jsModule is null) return false;
+            if (!IsReady) return false;
+
+            if (!ThemeScheduleValidator.IsValid(scheduleConfig))
+            {
+                Console.WriteLine("Failed to set schedule: schedule times must use H:mm or HH:mm.");
+                return false;
+            }
 
             try
             {
-                var newState = await _jsModule.InvokeAsync<ThemeState>("setSchedule", scheduleConfig);
+                var newState = await _jsModule!.InvokeAsync<ThemeState>("setSchedule", scheduleConfig);
                 State = newState;
                 return true;
             }
@@ -252,7 +248,10 @@ namespace BlazorThemes.Services
             }
         }
 
-        public async Task<bool> SetScheduleAsync(string lightStart, string darkStart, string timezone = "local")
+        public Task<bool> SetScheduleAsync(
+            string lightStart,
+            string darkStart,
+            string timezone = ThemeNames.LocalTimezone)
         {
             var config = new ThemeScheduleConfig
             {
@@ -261,16 +260,16 @@ namespace BlazorThemes.Services
                 Timezone = timezone
             };
 
-            return await SetScheduleAsync(config);
+            return SetScheduleAsync(config);
         }
 
         public async Task RefreshStateAsync()
         {
-            if (_jsModule is null) return;
+            if (!IsReady) return;
 
             try
             {
-                State = await _jsModule.InvokeAsync<ThemeState>("getThemeState");
+                State = await _jsModule!.InvokeAsync<ThemeState>("getThemeState");
             }
             catch (Exception ex)
             {
@@ -280,7 +279,7 @@ namespace BlazorThemes.Services
 
         public bool IsThemeAvailable(string theme)
         {
-            return AvailableThemes.Contains(theme);
+            return !string.IsNullOrWhiteSpace(theme) && AvailableThemes.Contains(theme);
         }
 
         public bool IsCustomTheme(string theme)
@@ -290,15 +289,21 @@ namespace BlazorThemes.Services
 
         public string GetNextTheme()
         {
-            var themes = AvailableThemes.Where(t => t != "auto").ToArray();
+            var themes = AvailableThemes.Where(t => t != ThemeNames.Auto).ToArray();
+            if (themes.Length == 0) return string.Empty;
+
             var currentIndex = Array.IndexOf(themes, ResolvedTheme);
+            if (currentIndex < 0) return themes[0];
             return themes[(currentIndex + 1) % themes.Length];
         }
 
         public string GetPreviousTheme()
         {
-            var themes = AvailableThemes.Where(t => t != "auto").ToArray();
+            var themes = AvailableThemes.Where(t => t != ThemeNames.Auto).ToArray();
+            if (themes.Length == 0) return string.Empty;
+
             var currentIndex = Array.IndexOf(themes, ResolvedTheme);
+            if (currentIndex < 0) return themes[^1];
             return themes[currentIndex == 0 ? themes.Length - 1 : currentIndex - 1];
         }
 
@@ -308,21 +313,60 @@ namespace BlazorThemes.Services
         }
 
         // Debounced theme operations
-        public void DebouncedSetTheme(string themeName, int delayMs = 150)
+        public void DebouncedSetTheme(string themeName, int? delayMs = null)
         {
-            _debounceTimer?.Dispose();
-            _debounceTimer = new Timer(async _ =>
+            CancellationTokenSource cancellation;
+            lock (_debounceLock)
             {
-                await SetThemeAsync(themeName);
-                _debounceTimer?.Dispose();
-                _debounceTimer = null;
-            }, null, delayMs, Timeout.Infinite);
+                if (_disposed) return;
+
+                _debounceCancellation?.Cancel();
+                cancellation = new CancellationTokenSource();
+                _debounceCancellation = cancellation;
+            }
+
+            var effectiveDelay = Math.Max(0, delayMs ?? Options.DebounceDelay);
+            _ = ApplyDebouncedThemeAsync(themeName, effectiveDelay, cancellation);
         }
 
-        public void DebouncedToggleTheme(int delayMs = 150)
+        public void DebouncedToggleTheme(int? delayMs = null)
         {
-            var newTheme = ResolvedTheme == "light" ? "dark" : "light";
+            var newTheme = ResolvedTheme == ThemeNames.Light ? ThemeNames.Dark : ThemeNames.Light;
             DebouncedSetTheme(newTheme, delayMs);
+        }
+
+        private async Task ApplyDebouncedThemeAsync(
+            string themeName,
+            int delayMs,
+            CancellationTokenSource cancellation)
+        {
+            try
+            {
+                await Task.Delay(delayMs, cancellation.Token);
+                if (!cancellation.IsCancellationRequested && !_disposed)
+                {
+                    await SetThemeAsync(themeName, immediate: true);
+                }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Failed to apply debounced theme: {ex.Message}");
+            }
+            finally
+            {
+                lock (_debounceLock)
+                {
+                    if (ReferenceEquals(_debounceCancellation, cancellation))
+                    {
+                        _debounceCancellation = null;
+                    }
+                }
+
+                cancellation.Dispose();
+            }
         }
 
         // Time-based helpers
@@ -349,7 +393,7 @@ namespace BlazorThemes.Services
 
         public string GetScheduledThemeAt(DateTime dateTime)
         {
-            if (!IsSchedulingEnabled) return "light";
+            if (!IsSchedulingEnabled) return ThemeNames.Light;
 
             var time = dateTime.TimeOfDay;
             var lightStart = ParseTime(State.ScheduleConfig.LightStart);
@@ -357,30 +401,16 @@ namespace BlazorThemes.Services
 
             if (lightStart < darkStart)
             {
-                return time >= darkStart || time < lightStart ? "dark" : "light";
+                return time >= darkStart || time < lightStart ? ThemeNames.Dark : ThemeNames.Light;
             }
             else
             {
-                return time >= darkStart && time < lightStart ? "dark" : "light";
+                return time >= darkStart && time < lightStart ? ThemeNames.Dark : ThemeNames.Light;
             }
         }
 
-        private TimeSpan ParseTime(string timeStr)
-        {
-            if (TimeSpan.TryParse(timeStr, out var time))
-                return time;
-
-            // Fallback parsing for HH:mm format
-            var parts = timeStr.Split(':');
-            if (parts.Length == 2 &&
-                int.TryParse(parts[0], out var hours) &&
-                int.TryParse(parts[1], out var minutes))
-            {
-                return new TimeSpan(hours, minutes, 0);
-            }
-
-            return TimeSpan.Zero;
-        }
+        private static TimeSpan ParseTime(string timeStr)
+            => ThemeScheduleValidator.TryParseTime(timeStr, out var time) ? time : TimeSpan.Zero;
 
         // JavaScript callback methods
         [JSInvokable]
@@ -408,8 +438,13 @@ namespace BlazorThemes.Services
                 if (_disposed) return;
                 _disposed = true;
 
-                _debounceTimer?.Dispose();
-                _debounceTimer = null;
+                lock (_debounceLock)
+                {
+                    _disposed = true;
+                    _debounceCancellation?.Cancel();
+                    _debounceCancellation = null;
+                }
+
                 await DisposeInteropResourcesAsync();
             }
             finally
@@ -435,57 +470,38 @@ namespace BlazorThemes.Services
             _jsModule = null;
             if (jsModule is null) return;
 
-            try
-            {
-                await jsModule.InvokeVoidAsync("destroy");
-            }
-            catch (JSDisconnectedException)
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Failed to destroy the theme JavaScript module: {ex.Message}");
-            }
-
-            try
-            {
-                await jsModule.DisposeAsync();
-            }
-            catch (JSDisconnectedException)
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Failed to dispose the theme JavaScript module: {ex.Message}");
-            }
+            await SafeJsAsync(
+                () => jsModule.InvokeVoidAsync("destroy"),
+                "Failed to destroy the theme JavaScript module");
+            await SafeJsAsync(
+                () => jsModule.DisposeAsync(),
+                "Failed to dispose the theme JavaScript module");
         }
 
         private static async ValueTask DisposeSubscriptionAsync(IJSObjectReference? subscription)
         {
             if (subscription is null) return;
 
-            try
-            {
-                await subscription.InvokeVoidAsync("dispose");
-            }
-            catch (JSDisconnectedException)
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Failed to unsubscribe from theme changes: {ex.Message}");
-            }
+            await SafeJsAsync(
+                () => subscription.InvokeVoidAsync("dispose"),
+                "Failed to unsubscribe from theme changes");
+            await SafeJsAsync(
+                () => subscription.DisposeAsync(),
+                "Failed to dispose a theme subscription");
+        }
 
+        private static async ValueTask SafeJsAsync(Func<ValueTask> action, string failureMessage)
+        {
             try
             {
-                await subscription.DisposeAsync();
+                await action();
             }
             catch (JSDisconnectedException)
             {
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Failed to dispose a theme subscription: {ex.Message}");
+                Console.WriteLine($"{failureMessage}: {ex.Message}");
             }
         }
     }
@@ -493,13 +509,13 @@ namespace BlazorThemes.Services
     // Extension methods for easier theme management
     public static class BlazorThemesServiceExtensions
     {
-        public static async Task<bool> SetLightThemeAsync(this BlazorThemesService service)
-            => await service.SetThemeAsync("light");
+        public static Task<bool> SetLightThemeAsync(this BlazorThemesService service)
+            => service.SetThemeAsync(ThemeNames.Light);
 
-        public static async Task<bool> SetDarkThemeAsync(this BlazorThemesService service)
-            => await service.SetThemeAsync("dark");
+        public static Task<bool> SetDarkThemeAsync(this BlazorThemesService service)
+            => service.SetThemeAsync(ThemeNames.Dark);
 
-        public static async Task<bool> EnableAutoThemeAsync(this BlazorThemesService service)
-            => await service.SetThemeAsync("auto");
+        public static Task<bool> EnableAutoThemeAsync(this BlazorThemesService service)
+            => service.SetThemeAsync(ThemeNames.Auto);
     }
 }

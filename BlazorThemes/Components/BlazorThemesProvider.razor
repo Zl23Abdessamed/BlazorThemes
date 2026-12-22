@@ -1,12 +1,17 @@
 ﻿@using BlazorThemes.Services
 @using Microsoft.AspNetCore.Components.Web
+@using Microsoft.Extensions.Logging
+@using Microsoft.Extensions.Options
+@using Microsoft.JSInterop
 @implements IAsyncDisposable
 @inject BlazorThemesService BlazorThemesService
+@inject IOptions<ThemeOptions> ConfiguredOptions
+@inject ILogger<BlazorThemesProvider> Logger
 @namespace BlazorThemes.Components
 
 <CascadingValue Value="BlazorThemesService" Name="BlazorThemesService" IsFixed="true">
     <CascadingValue Value="@BlazorThemesService.State" Name="ThemeState">
-        @if (_isInitialized)
+        @if (ShouldRenderContent)
         {
             <ErrorBoundary>
                 @ChildContent
@@ -26,12 +31,13 @@
 </CascadingValue>
 
 @code {
-    [Parameter] public RenderFragment ChildContent { get; set; } = default!;
+    [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public RenderFragment? LoadingContent { get; set; }
     [Parameter] public ThemeOptions? Options { get; set; }
     [Parameter] public EventCallback<ThemeState> OnThemeChanged { get; set; }
     [Parameter] public EventCallback<string> OnSystemThemeChanged { get; set; }
     [Parameter] public EventCallback OnProviderInitialized { get; set; }
+    [Parameter] public bool RenderChildrenBeforeInitialized { get; set; } = true;
 
     // Enhanced parameters
     [Parameter] public bool? EnableScheduling { get; set; }
@@ -40,7 +46,15 @@
     [Parameter] public int? DebounceDelay { get; set; }
 
     private bool _isInitialized;
+    private bool _initializationFailed;
     private volatile bool _disposed;
+
+    // Static SSR (no render mode) never becomes interactive, so it must never be gated.
+    private bool ShouldRenderContent =>
+        RenderChildrenBeforeInitialized ||
+        _isInitialized ||
+        _initializationFailed ||
+        (!RendererInfo.IsInteractive && AssignedRenderMode is null);
 
     protected override void OnInitialized()
     {
@@ -50,14 +64,34 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender)
+        if (!firstRender || _disposed || !RendererInfo.IsInteractive)
         {
             return;
         }
 
-        var options = CreateEffectiveOptions();
+        try
+        {
+            await BlazorThemesService.InitializeAsync(CreateEffectiveOptions());
+        }
+        catch (JSDisconnectedException) when (_disposed)
+        {
+            return;
+        }
+        catch (OperationCanceledException) when (_disposed)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            if (_disposed) return;
 
-        await BlazorThemesService.InitializeAsync(options);
+            Logger.LogError(exception, "Theme provider initialization failed.");
+            _initializationFailed = true;
+            StateHasChanged();
+            return;
+        }
+
+        if (_disposed) return;
         _isInitialized = true;
         StateHasChanged();
 
@@ -69,30 +103,28 @@
 
     private ThemeOptions CreateEffectiveOptions()
     {
-        var source = Options;
-        var options = source is null
-            ? new ThemeOptions()
-            : new ThemeOptions
-            {
-                Themes = source.Themes?.ToArray() ?? new ThemeOptions().Themes,
-                CustomThemes = source.CustomThemes?.ToArray() ?? Array.Empty<string>(),
-                StorageKey = source.StorageKey,
-                AttributeName = source.AttributeName,
-                EnableSystem = source.EnableSystem,
-                EnableColorScheme = source.EnableColorScheme,
-                ForcedTheme = source.ForcedTheme,
-                Nonce = source.Nonce,
-                DebounceDelay = source.DebounceDelay,
-                EnableScheduling = source.EnableScheduling,
-                ScheduleConfig = source.ScheduleConfig is null
-                    ? null
-                    : new ThemeScheduleConfig
-                    {
-                        LightStart = source.ScheduleConfig.LightStart,
-                        DarkStart = source.ScheduleConfig.DarkStart,
-                        Timezone = source.ScheduleConfig.Timezone
-                    }
-            };
+        var source = Options ?? ConfiguredOptions.Value;
+        var options = new ThemeOptions
+        {
+            Themes = source.Themes?.ToArray() ?? new ThemeOptions().Themes,
+            CustomThemes = source.CustomThemes?.ToArray() ?? Array.Empty<string>(),
+            StorageKey = source.StorageKey,
+            AttributeName = source.AttributeName,
+            EnableSystem = source.EnableSystem,
+            EnableColorScheme = source.EnableColorScheme,
+            ForcedTheme = source.ForcedTheme,
+            Nonce = source.Nonce,
+            DebounceDelay = source.DebounceDelay,
+            EnableScheduling = source.EnableScheduling,
+            ScheduleConfig = source.ScheduleConfig is null
+                ? null
+                : new ThemeScheduleConfig
+                {
+                    LightStart = source.ScheduleConfig.LightStart,
+                    DarkStart = source.ScheduleConfig.DarkStart,
+                    Timezone = source.ScheduleConfig.Timezone
+                }
+        };
 
         if (EnableScheduling.HasValue)
         {
@@ -188,19 +220,11 @@
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        try
-        {
-            _disposed = true;
-            BlazorThemesService.OnThemeChanged -= HandleThemeChanged;
-            BlazorThemesService.OnSystemThemeChanged -= HandleSystemThemeChanged;
-
-            await BlazorThemesService.DisposeAsync();
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error disposing ThemeProvider: {ex.Message}");
-        }
+        _disposed = true;
+        BlazorThemesService.OnThemeChanged -= HandleThemeChanged;
+        BlazorThemesService.OnSystemThemeChanged -= HandleSystemThemeChanged;
+        return ValueTask.CompletedTask;
     }
 }

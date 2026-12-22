@@ -10,6 +10,7 @@ namespace BlazorThemes.Extensions
         
         public static IServiceCollection AddBlazorThemes(this IServiceCollection services)
         {
+            services.AddOptions<ThemeOptions>();
             return services.AddScoped<BlazorThemesService>();
         }
 

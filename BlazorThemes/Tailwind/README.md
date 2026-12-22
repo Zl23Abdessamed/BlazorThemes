@@ -60,6 +60,7 @@ Place the resolver script in the host document's `<head>` before the generated T
         data-storage-key="theme"
         data-attribute-name="data-theme"
         data-enable-system="true"
+        data-enable-color-scheme="true"
         data-themes='["light","dark","auto"]'></script>
 <link href="css/app.min.css" rel="stylesheet">
 ```
@@ -76,17 +77,23 @@ builder.Services.AddBlazorThemes(options =>
 });
 ```
 
-The root `dark` class follows the **resolved** color scheme: explicit `light` removes it, explicit `dark` adds it, and `auto` follows the OS preference. The normal engine uses the same resolver and updates the class and tokens on manual changes, system changes, forced themes, scheduling, persistence restoration, and cross-tab updates. Root updates preserve unrelated classes and attributes. Tailwind's `dark:` variant is configured by the adapter to follow this class, not `prefers-color-scheme`.
+`data-enable-color-scheme` defaults to enabled; set it to `false` when `ThemeOptions.EnableColorScheme` is false. Built-in resolved themes set a single native `color-scheme` value (`light` or `dark`); custom themes use `light dark`.
 
-BlazorThemes writes the applied theme identity to `data-theme` on `<html>` (`light` or `dark` for built-in themes, or the custom theme name). The adapter uses only the `.dark` class for `dark:` utilities; it does not offer a configurable attribute-based dark selector.
+The root `dark` class follows the **resolved** color scheme: explicit `light` removes a library-owned `dark` class, explicit `dark` adds it, and `auto` follows the OS preference. The normal engine uses the same resolver and updates the class and tokens on manual changes, system changes, forced themes, scheduling, persistence restoration, and cross-tab updates. Root updates preserve unrelated and pre-existing application classes and attributes. Both bootstrap and runtime apply the `theme-<name>` root class. Tailwind's `dark:` variant is configured by the adapter to follow `.dark`, not `prefers-color-scheme`.
+
+BlazorThemes writes the applied theme identity to `data-theme` and `data-theme-resolved` on `<html>` (`light` or `dark` for built-in themes, or the custom theme name). It also preserves `--theme-name` for compatibility; this unprefixed property is a legacy marker. The adapter uses only the `.dark` class for `dark:` utilities; it does not offer a configurable attribute-based dark selector.
+
+Unforced `SetThemeAsync` calls apply explicit selections immediately and store the selection even when it matches the current OS preference. Use `DebouncedSetTheme` when the caller wants a delayed selection. Scheduling applies after interactive initialization when the selected preference is `auto`; disabling it restores the normal system-preferred result.
 
 The default semantic tokens are also available to non-Tailwind consumers after the theme engine initializes.
 
 ## Blazor prerendering
 
-The provider defers JavaScript-dependent initialization until its first interactive render, so a normal Blazor Web App can keep prerendering enabled. During static prerendering, the provider renders its loading content; the early resolver independently applies the saved or system-resolved theme before the stylesheet. When the interactive runtime attaches, the provider initializes the service and theme controls become available. A static-SSR-only page has no interactive runtime and therefore cannot provide interactive theme switching.
+The provider defers JavaScript-dependent initialization until its first interactive render, so a normal Blazor Web App can keep prerendering enabled. During static prerendering, the default provider behavior renders its loading content; the early resolver independently applies the saved or system-resolved theme before the stylesheet. When the interactive runtime attaches, the provider initializes the service and theme controls become available. A static-SSR-only page has no interactive runtime and therefore cannot provide interactive theme switching.
 
 Use one `BlazorThemesProvider` per page. The browser-side theme engine is a singleton, and initializing another provider replaces its existing subscriptions.
+
+Options are resolved from explicitly supplied provider parameters, provider `Options`, DI-configured `IOptions<ThemeOptions>`, then library defaults. Supplying provider `Options` replaces the DI options source, and the provider copies all arrays and schedule configuration before applying explicit parameter overrides. `RenderChildrenBeforeInitialized="true"` opts into rendering children earlier with the default state (`Theme = "light"` and an empty theme list); theme service calls can return `false` until initialization completes. Initialization failures are logged and release the loading screen so children can render with the default state. The provider detaches its event handlers on disposal but leaves the scoped service for DI to dispose.
 
 ## Custom themes
 
@@ -108,7 +115,7 @@ await ThemesService.AddCustomThemeAsync("midnight", new Dictionary<string, strin
 await ThemesService.SetThemeAsync("midnight");
 ```
 
-Custom themes update the semantic tokens but do not activate `dark:`; their color scheme is not inferred from the theme name. For styling specific to a custom theme, define a named variant in the application's Tailwind stylesheet:
+Declared custom themes can have their token configuration updated through `AddCustomThemeAsync`; runtime-registered themes should be registered on each initialization. If a runtime theme was persisted, it is restored when its name is registered again. Custom themes update the semantic tokens but do not activate `dark:`; their color scheme is not inferred from the theme name. For styling specific to a custom theme, define a named variant in the application's Tailwind stylesheet:
 
 ```css
 @custom-variant theme-midnight (&:where([data-theme="midnight"], [data-theme="midnight"] *));

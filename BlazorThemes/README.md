@@ -52,6 +52,10 @@ Add the theme provider to your root component:
 </BlazorThemesProvider>
 ```
 
+The provider initializes JavaScript only after the component becomes interactive. It resolves options from explicit provider parameters, provider `Options`, DI-configured `IOptions<ThemeOptions>`, then library defaults; supplied options are copied before overrides. `RenderChildrenBeforeInitialized="true"` renders children with default theme state before initialization. Initialization failures are logged and release the loading screen, and DI owns disposal of the scoped service.
+
+Unforced `SetThemeAsync` calls apply immediately and persist the selected theme even when it matches the OS preference. Use `DebouncedSetTheme` when a delayed selection is desired.
+
 ---
 
 ## 🚀 Basic Usage
@@ -246,7 +250,7 @@ Use the optional Tailwind adapter for semantic color utilities and a `dark:` var
     EnableScheduling="true"
     LightStartTime="06:00"
     DarkStartTime="18:00"
-    EnableCrossTabs="true">
+    RenderChildrenBeforeInitialized="true">
     
     <!-- Your application content -->
     <Router AppAssembly="@typeof(App).Assembly">
@@ -255,6 +259,8 @@ Use the optional Tailwind adapter for semantic color utilities and a `dark:` var
     
 </BlazorThemesProvider>
 ```
+
+With `RenderChildrenBeforeInitialized="true"`, children initially receive the default theme state (`Theme = "light"` with an empty theme list); service theme operations can return `false` until initialization finishes.
 
 ### Cascading Values
 Access theme services throughout your component tree:
@@ -278,9 +284,9 @@ Access theme services throughout your component tree:
 
 | Method | Parameters | Description |
 |--------|------------|-------------|
-| `SetThemeAsync` | `theme` | Set the active theme |
+| `SetThemeAsync` | `theme` | Immediately select and persist a theme |
 | `ToggleThemeAsync` | - | Toggle between light/dark themes |
-| `AddCustomThemeAsync` | `name`, `config` | Add custom theme with CSS variables |
+| `AddCustomThemeAsync` | `name`, `config` | Add a custom theme or update its tokens |
 | `RemoveCustomThemeAsync` | `name` | Remove a custom theme |
 | `CycleThemeAsync` | - | Cycle through available themes |
 | `EnableSchedulingAsync` | `enable` | Enable/disable time-based scheduling |

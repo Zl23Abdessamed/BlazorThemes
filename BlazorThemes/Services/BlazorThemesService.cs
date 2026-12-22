@@ -104,16 +104,13 @@ namespace BlazorThemes.Services
             }
         }
 
-        public Task<bool> SetThemeAsync(string themeName)
-            => SetThemeAsync(themeName, immediate: false);
-
-        private async Task<bool> SetThemeAsync(string themeName, bool immediate)
+        public async Task<bool> SetThemeAsync(string themeName)
         {
             if (!IsReady || !IsThemeAvailable(themeName)) return false;
 
             try
             {
-                var newState = await _jsModule!.InvokeAsync<ThemeState?>("setTheme", themeName, immediate);
+                var newState = await _jsModule!.InvokeAsync<ThemeState?>("setTheme", themeName);
                 if (newState is null) return false;
                 State = newState;
                 return true;
@@ -345,7 +342,7 @@ namespace BlazorThemes.Services
                 await Task.Delay(delayMs, cancellation.Token);
                 if (!cancellation.IsCancellationRequested && !_disposed)
                 {
-                    await SetThemeAsync(themeName, immediate: true);
+                    await SetThemeAsync(themeName);
                 }
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

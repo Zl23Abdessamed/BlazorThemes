@@ -21,6 +21,7 @@
             border: '#334155'
         })
     });
+    const rootClassState = new WeakMap();
 
     function resolveTheme(theme, systemTheme, forcedTheme, enableSystem) {
         const selectedTheme = forcedTheme || theme || 'auto';
@@ -34,7 +35,31 @@
     function applyRootTheme(root, theme, attributeName = 'data-theme', customTokens = {}) {
         root.setAttribute(attributeName, theme);
         root.setAttribute(`${attributeName}-resolved`, theme);
-        root.classList.toggle('dark', theme === 'dark');
+
+        const previousState = rootClassState.get(root) || {
+            themeClass: null,
+            ownsThemeClass: false,
+            ownsDarkClass: false
+        };
+        if (previousState.ownsThemeClass) {
+            root.classList.remove(previousState.themeClass);
+        }
+        if (previousState.ownsDarkClass && theme !== 'dark') {
+            root.classList.remove('dark');
+        }
+
+        const themeClass = `theme-${theme}`;
+        const ownsThemeClass = !root.classList.contains(themeClass);
+        if (ownsThemeClass) {
+            root.classList.add(themeClass);
+        }
+
+        let ownsDarkClass = previousState.ownsDarkClass && theme === 'dark';
+        if (theme === 'dark' && !root.classList.contains('dark')) {
+            root.classList.add('dark');
+            ownsDarkClass = true;
+        }
+        rootClassState.set(root, { themeClass, ownsThemeClass, ownsDarkClass });
 
         const tokens = defaultTokens[theme];
         for (const name of Object.keys(defaultTokens.light)) {
@@ -48,11 +73,25 @@
         root.style.setProperty('--theme-name', theme);
     }
 
+    function applyColorScheme(root, theme) {
+        const colorScheme = theme === 'light' || theme === 'dark' ? theme : 'light dark';
+        root.style.colorScheme = colorScheme;
+
+        let metaTag = document.querySelector('meta[name="color-scheme"]');
+        if (!metaTag) {
+            metaTag = document.createElement('meta');
+            metaTag.name = 'color-scheme';
+            document.head.appendChild(metaTag);
+        }
+        metaTag.content = colorScheme;
+    }
+
     function initializeFromScript(script) {
         const settings = script.dataset;
         const storageKey = settings.storageKey || 'theme';
         const attributeName = settings.attributeName || 'data-theme';
         const enableSystem = settings.enableSystem !== 'false';
+        const enableColorScheme = settings.enableColorScheme !== 'false';
         let themes = ['light', 'dark', 'auto'];
 
         if (settings.themes) {
@@ -91,11 +130,15 @@
         const resolvedTheme = resolveTheme(selectedTheme, systemTheme, forcedTheme, enableSystem);
 
         applyRootTheme(document.documentElement, resolvedTheme, attributeName);
+        if (enableColorScheme) {
+            applyColorScheme(document.documentElement, resolvedTheme);
+        }
     }
 
     const resolver = Object.freeze({
         resolveTheme,
         applyRootTheme,
+        applyColorScheme,
         initializeFromScript,
         getTokenNames: () => Object.keys(defaultTokens.light)
     });

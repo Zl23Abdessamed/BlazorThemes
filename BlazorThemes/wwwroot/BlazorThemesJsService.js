@@ -16,6 +16,9 @@ class ThemeManager {
 
     static debounceDelay = 150;
     static enableScheduling = false;
+    static selectedTheme = 'auto';
+    static resolvedTheme = 'light';
+    static _lastNotifiedState = null;
     static scheduleConfig = {
         lightStart: '06:00',
         darkStart: '18:00',
@@ -25,17 +28,14 @@ class ThemeManager {
     // Internal state
     static _systemDebounceTimer = null;
     static _storageDebounceTimer = null;
-    static _setThemeTimer = null;
-    static _pendingSetTheme = null;
-    static _pendingSetThemeResolvers = [];
     static _schedulingTimer = null;
     static _storageHandler = null;
     static _visibilityChangeHandler = null;
-    static _themeClass = null;
 
 
     static init(options = {}) {
         this.destroy();
+        this._lastNotifiedState = null;
         this.themes = ['light', 'dark', 'auto'];
         this.customThemes.clear();
         this.customThemeVariables.clear();
@@ -107,7 +107,8 @@ class ThemeManager {
             : null;
 
         // Prevent flash by immediately setting the theme
-        this.applyTheme(this.getPreferredTheme(), false);
+        this.selectedTheme = this.getStoredTheme() || this.getDefaultTheme();
+        this.applyTheme(this.selectedTheme, false);
 
         // Watch for system theme changes only if system is enabled
         if (this.enableSystem) {
@@ -149,7 +150,8 @@ class ThemeManager {
     }
 
     static updateScheduledTheme() {
-        if (!this.enableScheduling || this.forcedTheme || !this.scheduleConfig) return;
+        if (!this.enableScheduling || this.forcedTheme || !this.scheduleConfig ||
+            this.selectedTheme !== 'auto') return;
 
         const now = new Date();
         const currentTime = now.getHours() * 60 + now.getMinutes();
@@ -168,12 +170,8 @@ class ThemeManager {
         }
 
         const scheduledTheme = shouldBeDark ? 'dark' : 'light';
-        const currentTheme = this.getStoredTheme();
-
-        if (!currentTheme || currentTheme === 'auto') {
-            if (this.getResolvedTheme() !== scheduledTheme) {
-                this.applyTheme(scheduledTheme, false);
-            }
+        if (this.getResolvedTheme() !== scheduledTheme) {
+            this.applyResolvedTheme(scheduledTheme);
         }
     }
 
@@ -191,11 +189,11 @@ class ThemeManager {
         const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
         const handler = (e) => {
             this.debouncedThemeUpdate('system', () => {
-                const currentTheme = this.getStoredTheme();
-                if (!currentTheme || currentTheme === 'auto') {
-                    this.applyTheme(this.getPreferredTheme());
+                if (this.selectedTheme === 'auto' && !this.enableScheduling) {
+                    this.applyTheme(this.selectedTheme, false);
                 }
                 this.notifySystemThemeChange(e.matches ? 'dark' : 'light');
+                this.notifyObservers();
             });
         };
 
@@ -216,8 +214,12 @@ class ThemeManager {
         this._storageHandler = (event) => {
             if (event.key === this.storageKey) {
                 this.debouncedThemeUpdate('storage', () => {
-                    const newTheme = event.newValue || this.getSystemTheme();
-                    this.applyTheme(newTheme, false);
+                    const newTheme = event.newValue === null
+                        ? this.getDefaultTheme()
+                        : event.newValue;
+                    if (this.themes.includes(newTheme)) {
+                        this.applyTheme(newTheme, false);
+                    }
                 });
             }
         };
@@ -237,19 +239,7 @@ class ThemeManager {
     }
 
     static getPreferredTheme() {
-        if (this.forcedTheme && this.themes.includes(this.forcedTheme)) return this.forcedTheme;
-
-        const storedTheme = this.getStoredTheme();
-        if (storedTheme && storedTheme !== 'auto') return storedTheme;
-
-        const preferredTheme = globalThis.BlazorThemesThemeResolver.resolveTheme(
-            'auto',
-            this.getSystemTheme(),
-            null,
-            this.enableSystem);
-        return this.themes.includes(preferredTheme)
-            ? preferredTheme
-            : this.themes.find(theme => theme !== 'auto') || this.themes[0];
+        return this.forcedTheme || this.selectedTheme;
     }
 
     static getStoredTheme() {
@@ -262,51 +252,48 @@ class ThemeManager {
         }
     }
 
+    static getDefaultTheme() {
+        return this.themes.includes('auto') ? 'auto' : this.themes[0] || 'auto';
+    }
+
     static getSystemTheme() {
         return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
 
     static applyTheme(theme, persist = true) {
-        // Handle forced theme
-        if (this.forcedTheme) {
-            theme = this.forcedTheme;
-            persist = false;
-        }
-
-        // Validate theme
         if (!this.themes.includes(theme)) return false;
 
+        if (!this.forcedTheme) {
+            this.selectedTheme = theme;
+            if (persist) {
+                this.persistTheme(theme);
+            }
+        }
+
         const resolvedTheme = globalThis.BlazorThemesThemeResolver.resolveTheme(
-            theme,
+            this.forcedTheme || this.selectedTheme,
             this.getSystemTheme(),
-            null,
+            this.forcedTheme,
             this.enableSystem);
 
-        // Store the selected theme (not resolved)
-        if (persist) {
-            this.persistTheme(theme);
-        }
+        return this.applyResolvedTheme(resolvedTheme);
+    }
 
-        // Update color scheme
+    static applyResolvedTheme(theme) {
+        this.resolvedTheme = theme;
+
         if (this.enableColorScheme) {
-            this.updateColorScheme(resolvedTheme);
+            this.updateColorScheme(theme);
         }
 
-        // Apply custom CSS properties
-        this.applyThemeVariables(resolvedTheme);
-
-        // Notify observers
+        this.applyThemeVariables(theme);
         this.notifyObservers();
         return true;
     }
 
     static persistTheme(theme) {
         try {
-            if (theme === this.getSystemTheme() && this.enableSystem) {
-                localStorage.removeItem(this.storageKey);
-            } else {
-                localStorage.setItem(this.storageKey, theme);
-            }
+            localStorage.setItem(this.storageKey, theme);
         } catch (error) {
             console.warn('Theme persistence failed:', error);
         }
@@ -314,91 +301,61 @@ class ThemeManager {
 
     static updateColorScheme(theme = null) {
         const resolvedTheme = theme || this.getResolvedTheme();
-        let metaTag = document.querySelector('meta[name="color-scheme"]');
-
-        if (!metaTag) {
-            metaTag = document.createElement('meta');
-            metaTag.name = 'color-scheme';
-            document.head.appendChild(metaTag);
-        }
-
-        metaTag.content = resolvedTheme === 'dark' ? 'dark light' : 'light dark';
+        globalThis.BlazorThemesThemeResolver.applyColorScheme(
+            document.documentElement,
+            resolvedTheme);
     }
 
     static applyThemeVariables(theme) {
-        const root = document.documentElement;
-        if (this._themeClass) {
-            root.classList.remove(this._themeClass);
-        }
-
-        this._themeClass = `theme-${theme}`;
-        root.classList.add(this._themeClass);
-
         globalThis.BlazorThemesThemeResolver.applyRootTheme(
-            root,
+            document.documentElement,
             theme,
             this.attributeName,
             this.customThemeVariables.get(theme));
     }
 
     static getTheme() {
-        return this.getStoredTheme() || 'auto';
+        return this.selectedTheme;
     }
 
     static getResolvedTheme() {
-        return document.documentElement.getAttribute(`${this.attributeName}-resolved`) || 'light';
+        return this.resolvedTheme;
     }
 
-    static setTheme(theme, immediate = false) {
+    static setTheme(theme) {
         if (!this.themes.includes(theme)) return Promise.resolve(null);
-
-        if (immediate) {
-            return Promise.resolve(this.applyTheme(theme, true) ? this.getThemeState() : null);
-        }
-
-        this._pendingSetTheme = theme;
-        return new Promise(resolve => {
-            this._pendingSetThemeResolvers.push(resolve);
-            if (this._setThemeTimer) {
-                clearTimeout(this._setThemeTimer);
-            }
-
-            this._setThemeTimer = setTimeout(() => {
-                this._setThemeTimer = null;
-                const pendingTheme = this._pendingSetTheme;
-                this._pendingSetTheme = null;
-
-                if (!this.applyTheme(pendingTheme, true)) {
-                    this._pendingSetThemeResolvers.splice(0).forEach(resolver => resolver(null));
-                    return;
-                }
-
-                const state = this.getThemeState();
-                this._pendingSetThemeResolvers.splice(0).forEach(resolver => resolver(state));
-            }, this.debounceDelay);
-        });
+        return Promise.resolve(this.applyTheme(theme, true) ? this.getThemeState() : null);
     }
 
     static addCustomTheme(themeName, themeConfig = {}) {
-        if (!this.themes.includes(themeName)) {
+        if (this.themes.includes(themeName) && !this.customThemes.has(themeName)) {
+            return false;
+        }
+
+        const isNewTheme = !this.customThemes.has(themeName);
+        if (isNewTheme) {
             this.themes.push(themeName);
             this.customThemes.add(themeName);
-            this.customThemeVariables.set(themeName, {});
-
-            // Apply theme configuration if provided
-            if (Object.keys(themeConfig).length > 0) {
-                this.applyCustomThemeConfig(themeName, themeConfig);
-            }
-
-            this.notifyObservers();
-            return true;
         }
-        return false;
+
+        this.applyCustomThemeConfig(themeName, themeConfig);
+
+        if (isNewTheme && !this.forcedTheme && this.getStoredTheme() === themeName) {
+            return this.applyTheme(themeName, false);
+        }
+
+        if (!isNewTheme &&
+            (this.selectedTheme === themeName || this.resolvedTheme === themeName)) {
+            return this.applyTheme(this.selectedTheme, false);
+        }
+
+        this.notifyObservers();
+        return true;
     }
 
     static removeCustomTheme(themeName) {
         if (this.customThemes.has(themeName)) {
-            const wasActive = this.getTheme() === themeName;
+            const wasActive = this.selectedTheme === themeName || this.resolvedTheme === themeName;
             this.themes = this.themes.filter(t => t !== themeName);
             this.customThemes.delete(themeName);
             this.customThemeVariables.delete(themeName);
@@ -408,10 +365,17 @@ class ThemeManager {
             // Switch to default theme if current theme is being removed
             if (wasActive) {
                 const fallbackTheme = this.themes.find(theme => theme !== 'auto') || this.themes[0];
-                if (fallbackTheme) this.setTheme(fallbackTheme);
+                if (fallbackTheme) {
+                    this.setTheme(fallbackTheme);
+                } else {
+                    this.selectedTheme = 'auto';
+                    this.persistTheme('auto');
+                    this.applyResolvedTheme('light');
+                }
+            } else {
+                this.notifyObservers();
             }
 
-            this.notifyObservers();
             return true;
         }
         return false;
@@ -478,7 +442,7 @@ class ThemeManager {
             }
 
             if (wasEnabled) {
-                this.applyTheme(this.getPreferredTheme(), false);
+                this.applyTheme(this.selectedTheme, false);
             }
         }
 
@@ -497,6 +461,9 @@ class ThemeManager {
 
     static notifyObservers() {
         const currentState = this.buildState();
+        const stateSignature = JSON.stringify(currentState);
+        if (stateSignature === this._lastNotifiedState) return;
+        this._lastNotifiedState = stateSignature;
 
         this.observers.forEach(callback => {
             try {
@@ -535,11 +502,7 @@ class ThemeManager {
         if (theme !== null && !this.themes.includes(theme)) return false;
 
         this.forcedTheme = theme;
-        if (theme) {
-            return this.applyTheme(theme, false);
-        } else {
-            return this.applyTheme(this.getPreferredTheme());
-        }
+        return this.applyTheme(this.selectedTheme, false);
     }
 
     static clearForcedTheme() {
@@ -552,18 +515,12 @@ class ThemeManager {
 
     static destroy() {
         // Clear timers
-        for (const timerProperty of [
-            '_systemDebounceTimer',
-            '_storageDebounceTimer',
-            '_setThemeTimer'
-        ]) {
+        for (const timerProperty of ['_systemDebounceTimer', '_storageDebounceTimer']) {
             if (this[timerProperty]) {
                 clearTimeout(this[timerProperty]);
                 this[timerProperty] = null;
             }
         }
-        this._pendingSetTheme = null;
-        this._pendingSetThemeResolvers.splice(0).forEach(resolve => resolve(null));
 
         if (this._schedulingTimer) {
             clearInterval(this._schedulingTimer);
@@ -601,8 +558,8 @@ export function init(options) {
     return ThemeManager.getThemeState();
 }
 
-export function setTheme(theme, immediate = false) {
-    return ThemeManager.setTheme(theme, immediate);
+export function setTheme(theme) {
+    return ThemeManager.setTheme(theme);
 }
 
 export function getTheme() {

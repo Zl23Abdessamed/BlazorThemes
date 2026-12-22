@@ -41,7 +41,8 @@ const root = {
     },
     style: {
         setProperty: (name, value) => properties.set(name, value),
-        removeProperty: name => properties.delete(name)
+        removeProperty: name => properties.delete(name),
+        set colorScheme(value) { properties.set('color-scheme', value); }
     },
     setAttribute: (name, value) => attributes.set(name, value),
     getAttribute: name => attributes.get(name) ?? null
@@ -60,11 +61,16 @@ globalThis.document = {
     documentElement: root,
     addEventListener: (name, listener) => documentListeners.set(name, listener),
     removeEventListener: name => documentListeners.delete(name),
-    querySelector() { return null; },
+    querySelector(selector) {
+        return selector === 'meta[name="color-scheme"]'
+            ? headElements.find(element => element.name === 'color-scheme') ?? null
+            : null;
+    },
     createElement() {
         const element = {
             textContent: '',
             style: { setProperty() {} },
+            setAttribute(name, value) { this[name] = value; },
             remove() {
                 const index = headElements.indexOf(element);
                 if (index >= 0) headElements.splice(index, 1);
@@ -188,16 +194,22 @@ test('bootstrap and runtime keep root state, tokens, and system mode aligned', a
     service.forceTheme('dark');
     assert.equal(attributes.get('data-theme'), 'dark');
     assert.equal(classes.has('dark'), true);
+    assert.equal(service.getThemeState().theme, 'auto');
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
     service.clearForcedTheme();
     assert.equal(attributes.get('data-theme'), 'dark');
+    assert.equal(service.getThemeState().theme, 'auto');
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
 
     storage.set('theme', 'auto');
     systemTheme = 'light';
-    const now = new Date();
-    const currentMinute = now.getHours() * 60 + now.getMinutes();
+    const currentMinute = new Date().getHours() * 60 + new Date().getMinutes();
     const formatTime = totalMinutes =>
         `${String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0')}:${String(totalMinutes % 60).padStart(2, '0')}`;
-    service.setSchedule(formatTime((currentMinute + 5) % 1440), formatTime((currentMinute + 10) % 1440));
+    service.setSchedule({
+        lightStart: formatTime((currentMinute + 1) % 1440),
+        darkStart: formatTime(currentMinute)
+    });
     service.enableScheduling(true);
     assert.equal(attributes.get('data-theme'), 'dark');
     service.enableScheduling(false);
@@ -206,6 +218,7 @@ test('bootstrap and runtime keep root state, tokens, and system mode aligned', a
     windowListeners.get('storage')({ key: 'theme', newValue: 'dark' });
     await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(attributes.get('data-theme'), 'dark');
+    assert.equal(service.getThemeState().theme, 'dark');
 
     service.addCustomTheme('midnight', {
         'bt-color-primary': '#a78bfa',
@@ -330,7 +343,7 @@ test('theme changes resolve with complete state and ignore null or unknown optio
     subscription.dispose();
 });
 
-test('a system event cannot cancel a pending explicit theme selection', async () => {
+test('explicit theme selections are applied immediately and system changes do not override them', async () => {
     storage.set('theme', 'auto');
     systemTheme = 'dark';
     service.init({
@@ -343,19 +356,18 @@ test('a system event cannot cancel a pending explicit theme selection', async ()
         debounceDelay: 10
     });
 
-    const pendingSelection = service.setTheme('dark');
-    await new Promise(resolve => setTimeout(resolve, 1));
+    const selected = service.setTheme('dark');
+    assert.equal(storage.get('theme'), 'dark');
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
     systemTheme = 'light';
     for (const listener of mediaListeners) listener({ matches: false });
 
-    const state = await pendingSelection;
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(state.theme, 'dark');
+    const state = await selected;
     assert.equal(service.getThemeState().theme, 'dark');
     assert.equal(attributes.get('data-theme'), 'dark');
 });
 
-test('a C#-debounced selection skips the second JavaScript debounce', async () => {
+test('explicit selection has no JavaScript delay when a nonzero delay is configured', async () => {
     systemTheme = 'light';
     storage.set('theme', 'auto');
     service.init({
@@ -368,10 +380,28 @@ test('a C#-debounced selection skips the second JavaScript debounce', async () =
         debounceDelay: 150
     });
 
-    const pendingSelection = service.setTheme('dark', true);
+    const pendingSelection = service.setTheme('dark');
     assert.equal(storage.get('theme'), 'dark');
     const state = await pendingSelection;
     assert.equal(state.theme, 'dark');
+});
+
+test('initialization falls back to an available theme when auto is not configured', () => {
+    storage.delete('theme');
+    systemTheme = 'light';
+    service.init({
+        themes: ['sepia', 'dark'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: false,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+
+    assert.equal(service.getThemeState().theme, 'sepia');
+    assert.equal(service.getThemeState().resolvedTheme, 'sepia');
+    assert.equal(attributes.get('data-theme'), 'sepia');
 });
 
 test('invalid theme selections fail and mutations notify observers', async () => {
@@ -431,6 +461,7 @@ test('removing the active custom theme selects an available fallback', async () 
 });
 
 test('invalid schedules use safe defaults and disabling scheduling removes listeners', () => {
+    storage.set('theme', 'auto');
     service.init({
         themes: ['light', 'dark', 'auto'],
         customThemes: [],
@@ -449,14 +480,13 @@ test('invalid schedules use safe defaults and disabling scheduling removes liste
         timezone: 'local'
     });
     service.setSchedule({ lightStart: '06:00', darkStart: '18:00' });
-    storage.set('theme', 'auto');
     systemTheme = 'light';
     const currentMinute = new Date().getHours() * 60 + new Date().getMinutes();
     const formatTime = totalMinutes =>
         `${String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0')}:${String(totalMinutes % 60).padStart(2, '0')}`;
     service.setSchedule({
-        lightStart: formatTime((currentMinute + 5) % 1440),
-        darkStart: formatTime((currentMinute + 10) % 1440)
+        lightStart: formatTime((currentMinute + 1) % 1440),
+        darkStart: formatTime(currentMinute)
     });
 
     service.enableScheduling(true);
@@ -466,6 +496,181 @@ test('invalid schedules use safe defaults and disabling scheduling removes liste
     service.enableScheduling(false);
     assert.equal(documentListeners.has('visibilitychange'), false);
     assert.equal(attributes.get('data-theme'), 'light');
+});
+
+test('scheduling overrides auto resolution but restores the system preference when disabled', async () => {
+    storage.set('theme', 'auto');
+    systemTheme = 'dark';
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+
+    const currentMinute = new Date().getHours() * 60 + new Date().getMinutes();
+    const formatTime = totalMinutes =>
+        `${String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0')}:${String(totalMinutes % 60).padStart(2, '0')}`;
+    service.setSchedule({
+        lightStart: formatTime((currentMinute + 1) % 1440),
+        darkStart: formatTime(currentMinute)
+    });
+    service.enableScheduling(true);
+    assert.equal(service.getThemeState().theme, 'auto');
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
+
+    systemTheme = 'light';
+    for (const listener of mediaListeners) listener({ matches: false });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
+
+    service.enableScheduling(false);
+    assert.equal(service.getThemeState().theme, 'auto');
+    assert.equal(service.getThemeState().resolvedTheme, 'light');
+});
+
+test('late custom theme registration restores a persisted selection and updates its tokens', () => {
+    storage.set('theme', 'midnight');
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+
+    assert.equal(service.getThemeState().theme, 'auto');
+    assert.equal(service.addCustomTheme('midnight', { 'bt-color-primary': '#a78bfa' }), true);
+    assert.equal(service.getThemeState().theme, 'midnight');
+    assert.equal(service.getThemeState().resolvedTheme, 'midnight');
+    assert.equal(attributes.get('data-theme'), 'midnight');
+    assert.equal(properties.get('--bt-color-primary'), '#a78bfa');
+
+    assert.equal(service.addCustomTheme('midnight', { 'bt-color-primary': '#f472b6' }), true);
+    assert.equal(properties.get('--bt-color-primary'), '#f472b6');
+
+    service.destroy();
+    storage.set('theme', 'midnight');
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        forcedTheme: 'dark',
+        debounceDelay: 0
+    });
+    assert.equal(service.addCustomTheme('midnight', { 'bt-color-primary': '#a78bfa' }), true);
+    assert.equal(service.getThemeState().theme, 'auto');
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
+});
+
+test('declared custom themes accept token updates without allowing built-in updates', () => {
+    storage.set('theme', 'sepia');
+    service.init({
+        themes: ['light', 'dark', 'auto', 'sepia'],
+        customThemes: ['sepia'],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+
+    assert.equal(service.addCustomTheme('sepia', { 'bt-color-primary': '#abc123' }), true);
+    assert.equal(service.getThemeState().theme, 'sepia');
+    assert.equal(properties.get('--bt-color-primary'), '#abc123');
+    assert.equal(service.addCustomTheme('dark', { 'bt-color-primary': '#123abc' }), false);
+    assert.equal(properties.get('--bt-color-primary'), '#abc123');
+});
+
+test('resolver preserves application-owned theme classes and applies native color schemes', async () => {
+    const localClasses = new Set(['theme-dark', 'dark', 'application-shell']);
+    const localProperties = new Map();
+    const localAttributes = new Map();
+    const localRoot = {
+        classList: {
+            contains: value => localClasses.has(value),
+            add: value => localClasses.add(value),
+            remove: value => localClasses.delete(value)
+        },
+        style: {
+            setProperty: (name, value) => localProperties.set(name, value),
+            removeProperty: name => localProperties.delete(name),
+            set colorScheme(value) { localProperties.set('color-scheme', value); }
+        },
+        setAttribute: (name, value) => localAttributes.set(name, value)
+    };
+
+    resolver.applyRootTheme(localRoot, 'light');
+    resolver.applyRootTheme(localRoot, 'dark');
+    resolver.applyRootTheme(localRoot, 'light');
+    assert.equal(localClasses.has('theme-dark'), true);
+    assert.equal(localClasses.has('dark'), true);
+    assert.equal(localClasses.has('application-shell'), true);
+    assert.equal(localClasses.has('theme-light'), true);
+
+    resolver.applyColorScheme(localRoot, 'light');
+    assert.equal(localProperties.get('color-scheme'), 'light');
+    resolver.applyColorScheme(localRoot, 'dark');
+    assert.equal(localProperties.get('color-scheme'), 'dark');
+    resolver.applyColorScheme(localRoot, 'midnight');
+    assert.equal(localProperties.get('color-scheme'), 'light dark');
+    assert.equal(headElements.filter(element => element.name === 'color-scheme').length, 1);
+    assert.equal(headElements.find(element => element.name === 'color-scheme').content, 'light dark');
+
+    storage.set('theme', 'auto');
+    systemTheme = 'light';
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: true,
+        debounceDelay: 0
+    });
+    assert.equal(properties.get('color-scheme'), 'light');
+    await service.setTheme('dark');
+    assert.equal(properties.get('color-scheme'), 'dark');
+});
+
+test('observer notifications are deduplicated but include system preference changes', async () => {
+    storage.set('theme', 'dark');
+    systemTheme = 'light';
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+
+    const observed = [];
+    const subscription = service.subscribe({
+        invokeMethodAsync(_methodName, state) {
+            observed.push(state);
+            return Promise.resolve();
+        }
+    });
+    service.setTheme('dark');
+    assert.equal(observed.length, 0);
+
+    systemTheme = 'dark';
+    for (const listener of mediaListeners) listener({ matches: true });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].theme, 'dark');
+    assert.equal(observed[0].systemTheme, 'dark');
+    subscription.dispose();
 });
 
 test('rejected .NET callbacks unsubscribe instead of remaining active', async () => {
@@ -492,4 +697,36 @@ test('rejected .NET callbacks unsubscribe instead of remaining active', async ()
     await service.setTheme('light');
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(callbackCount, 1);
+});
+
+test('explicit same-as-OS selection persists across reload and system changes', async () => {
+    systemTheme = 'dark';
+    storage.delete('theme');
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+
+    const selected = await service.setTheme('dark');
+    assert.equal(selected.theme, 'dark');
+    assert.equal(storage.get('theme'), 'dark');
+
+    service.destroy();
+    systemTheme = 'light';
+    service.init({
+        themes: ['light', 'dark', 'auto'],
+        customThemes: [],
+        storageKey: 'theme',
+        attributeName: 'data-theme',
+        enableSystem: true,
+        enableColorScheme: false,
+        debounceDelay: 0
+    });
+    assert.equal(service.getThemeState().theme, 'dark');
+    assert.equal(service.getThemeState().resolvedTheme, 'dark');
 });

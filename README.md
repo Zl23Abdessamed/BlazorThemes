@@ -28,6 +28,8 @@ BlazorThemes is a comprehensive theme management solution for Blazor application
 
 ## 📦 Installation
 
+> Upgrading from 1.x? See the [1.x-to-2.0 migration guide](docs/migrations/1.x-to-2.0.md).
+
 ### 1. Install the NuGet Package
 ```bash
 dotnet add package BlazorThemes
@@ -55,6 +57,9 @@ Add the theme provider to your root component:
 ```
 
 Use a single `BlazorThemesProvider` per page. The browser-side theme engine is a singleton, so initializing another provider can replace the existing engine's subscriptions.
+Unforced `SetThemeAsync` calls apply immediately and persist the selected theme even when it matches the OS preference. Use the service's `DebouncedSetTheme` method when a delayed selection is desired.
+
+The provider uses explicit parameter overrides, then its `Options` parameter, then DI-configured `IOptions<ThemeOptions>`, then library defaults. `Options` is copied before overrides are applied. Set `RenderChildrenBeforeInitialized="true"` to render children with default theme state before JavaScript initialization; otherwise the loading content remains visible until initialization succeeds. If initialization fails, the provider logs the error and releases the loading screen with default state. DI owns disposal of the scoped service.
 
 ---
 
@@ -176,7 +181,7 @@ await ThemesService.ClearForcedThemeAsync();
     EnableScheduling="true"
     LightStartTime="06:00"
     DarkStartTime="18:00"
-    EnableCrossTabs="true">
+    RenderChildrenBeforeInitialized="true">
     
     <!-- Your application content -->
     <Router AppAssembly="@typeof(App).Assembly">
@@ -185,6 +190,8 @@ await ThemesService.ClearForcedThemeAsync();
     
 </BlazorThemesProvider>
 ```
+
+With `RenderChildrenBeforeInitialized="true"`, children initially receive the default theme state (`Theme = "light"` with an empty theme list); service theme operations can return `false` until initialization finishes.
 
 ### Cascading Values
 Access theme services throughout your component tree:
@@ -208,9 +215,9 @@ Access theme services throughout your component tree:
 
 | Method | Parameters | Description |
 |--------|------------|-------------|
-| `SetThemeAsync` | `theme` | Set the active theme |
+| `SetThemeAsync` | `theme` | Immediately select and persist a theme |
 | `ToggleThemeAsync` | - | Toggle between light/dark themes |
-| `AddCustomThemeAsync` | `name`, `config` | Add custom theme with CSS variables |
+| `AddCustomThemeAsync` | `name`, `config` | Add a custom theme or update its tokens |
 | `RemoveCustomThemeAsync` | `name` | Remove a custom theme |
 | `CycleThemeAsync` | - | Cycle through available themes |
 | `EnableSchedulingAsync` | `enable` | Enable/disable time-based scheduling |

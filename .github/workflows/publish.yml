@@ -1,0 +1,73 @@
+name: Publish BlazorThemes to NuGet
+
+on:
+    release:
+        types: [published]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    publish:
+        name: Build and publish BlazorThemes
+        runs-on: ubuntu-latest
+
+        permissions:
+            contents: read
+            id-token: write
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Setup .NET 10
+              uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: 10.0.x
+
+            - name: Restore dependencies
+              run: dotnet restore BlazorThemes.sln
+
+            - name: Build library
+              run: dotnet build BlazorThemes.sln -c Release --no-restore
+
+            - name: Verify release version
+              if: github.event_name == 'release'
+              shell: bash
+              run: |
+                  package_version=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' \
+                    BlazorThemes/BlazorThemes.csproj | head -n 1)
+
+                  release_version="${GITHUB_REF_NAME#v}"
+
+                  if [ "$package_version" != "$release_version" ]; then
+                    echo "Release tag version does not match project version."
+                    echo "Project: $package_version"
+                    echo "Release: $release_version"
+                    exit 1
+                  fi
+
+            - name: Pack NuGet package
+              run: |
+                  dotnet pack BlazorThemes/BlazorThemes.csproj \
+                    -c Release \
+                    --no-build \
+                    --no-restore \
+                    -o ./artifacts
+
+            - name: Inspect generated packages
+              run: ls -lh ./artifacts/
+
+            - name: NuGet login using Trusted Publishing
+              id: nuget-login
+              uses: NuGet/login@v1
+              with:
+                  user: ${{ secrets.NUGET_USER }}
+
+            - name: Publish to NuGet.org
+              run: |
+                  dotnet nuget push \
+                    "./artifacts/BlazorThemes.2.0.0.nupkg" \
+                    --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+                    --source "https://api.nuget.org/v3/index.json"

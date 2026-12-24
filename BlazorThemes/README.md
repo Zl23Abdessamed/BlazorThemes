@@ -1,451 +1,562 @@
-﻿# 🎨 BlazorThemes
-### Professional Theme Management for Blazor Applications
+# BlazorThemes
 
----
+Theme management for Blazor on .NET 10: light, dark and system themes, custom themes, scheduling, persistence, cross-tab sync and an optional Tailwind CSS v4 adapter.
 
-BlazorThemes is a comprehensive theme management solution for Blazor applications that provides theme scheduling, custom themes, and system integration.
+> **Upgrading from 1.x?** 2.0 contains breaking changes. Read the [migration guide](https://github.com/Zl23Abdessamed/BlazorThemes/blob/main/docs/migrations/1.x-to-2.0.md) first.
 
-## ✨ Features
+## Contents
 
-### 🌓 **Theme Management**
-- **Multiple Theme Support**: Light, dark, and auto (system) themes out of the box
-- **Custom Themes**: Create and manage your own themes with custom CSS properties
-- **System Integration**: Respects OS-level theme preferences
-- **Cross-tab Synchronization**: Theme changes sync across browser tabs
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Render modes and prerendering](#render-modes-and-prerendering)
+- [Using themes](#using-themes)
+- [Configuration](#configuration)
+- [Styling](#styling)
+- [Preventing a flash of the wrong theme](#preventing-a-flash-of-the-wrong-theme)
+- [Custom themes](#custom-themes)
+- [Forced themes](#forced-themes)
+- [Scheduling](#scheduling)
+- [Tailwind CSS v4](#tailwind-css-v4)
+- [API reference](#api-reference)
+- [Troubleshooting](#troubleshooting)
 
-### ⏰ **Smart Scheduling**
-- **Time-based Scheduling**: Automatically switch themes based on time of day
-- **Custom Time Ranges**: Configure your own light/dark schedule
-- **Forced Themes**: Override user preferences when needed
+## Requirements
 
-### 🔧 **Developer Experience**
-- **CSS Variable Support**: Apply custom properties for each theme
-- **Event System**: Notifications for theme changes and system updates
+- .NET 10
+- An interactive Blazor render mode (Server, WebAssembly or Auto) or a standalone Blazor WebAssembly app
 
----
+Static server-side rendering (SSR) alone cannot switch themes. See [Render modes and prerendering](#render-modes-and-prerendering).
 
-## 📦 Installation
+## Quick start
 
-### 1. Install the NuGet Package
+### 1. Install
+
 ```bash
 dotnet add package BlazorThemes
 ```
 
-### 2. Configure Services
-Add the service to your `Program.cs`:
+### 2. Register the service
 
 ```csharp
-builder.Services.AddBlazorThemes(options => {
+using BlazorThemes.Extensions;
+
+builder.Services.AddBlazorThemes();
+```
+
+The defaults are the themes `light`, `dark` and `auto`, where `auto` follows the operating system.
+
+With WebAssembly or Auto render modes, register it in **both** the server and the `.Client` project's `Program.cs`. The server needs it for prerendering.
+
+### 3. Add namespaces to `_Imports.razor`
+
+```razor
+@using BlazorThemes.Components
+@using BlazorThemes.Services
+```
+
+### 4. Set a render mode in `App.razor`
+
+```razor
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <ResourcePreloader />
+
+    <!-- Optional: applies the saved theme before first paint -->
+    <script src="@Assets["_content/BlazorThemes/BlazorThemesThemeResolver.js"]"
+            data-blazor-themes-bootstrap
+            data-themes='["light","dark","auto"]'></script>
+
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <link rel="stylesheet" href="@Assets["YourApp.styles.css"]" />
+    <ImportMap />
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <link rel="stylesheet" href="@Assets["css/tailwind.css"]" /> <!-- only if you use Tailwind -->
+    <HeadOutlet @rendermode="InteractiveServer" />
+</head>
+
+<body>
+    <Routes @rendermode="InteractiveServer" />
+    <ReconnectModal />
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+
+</html>
+```
+
+The important line is `<Routes @rendermode="InteractiveServer" />`. Replace `YourApp` with your assembly name. BlazorThemes does not need a render mode on `HeadOutlet`.
+
+Your server `Program.cs` must also enable that render mode (the standard template already does):
+
+```csharp
+builder.Services.AddRazorComponents()
+    .AddInteractiveServerComponents();
+
+// ...
+
+app.MapStaticAssets();
+app.MapRazorComponents<App>()
+    .AddInteractiveServerRenderMode();
+```
+
+### 5. Add the provider in `Routes.razor`
+
+```razor
+<BlazorThemesProvider>
+    <Router AppAssembly="typeof(Program).Assembly">
+        <Found Context="routeData">
+            <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
+            <FocusOnNavigate RouteData="routeData" Selector="h1" />
+        </Found>
+    </Router>
+</BlazorThemesProvider>
+```
+
+Use **one** provider per page. The browser-side theme engine is a singleton.
+
+### 6. Switch themes
+
+```razor
+@inject BlazorThemesService Themes
+
+<button @onclick='() => Themes.SetThemeAsync("light")'>Light</button>
+<button @onclick='() => Themes.SetThemeAsync("dark")'>Dark</button>
+<button @onclick='() => Themes.SetThemeAsync("auto")'>System</button>
+```
+
+## Render modes and prerendering
+
+### Where to put the provider
+
+The provider must be **inside an interactive render tree**.
+
+| Your setup | Where the provider goes |
+|---|---|
+| Global interactivity (`Routes` has `@rendermode`) | Around `Router` in `Routes.razor`, or in `MainLayout.razor` |
+| Per-page interactivity | Inside an interactive component (see below) |
+| Standalone WebAssembly | Around `Router` in `App.razor` |
+| Static SSR only | Theme switching is not available |
+
+Do **not** wrap `<Routes @rendermode="..." />` in `App.razor` with the provider. `App.razor` is static, so the provider would never initialize.
+
+### Per-page interactivity
+
+A static layout cannot host a working provider, and you cannot write `<BlazorThemesProvider @rendermode="...">` around content: Blazor cannot pass child content across a render mode boundary. Put the provider inside your own component instead:
+
+```razor
+@* ThemeSwitcher.razor *@
+@inject BlazorThemesService Themes
+
+<BlazorThemesProvider>
+    <button @onclick="Themes.ToggleThemeAsync">Toggle theme</button>
+</BlazorThemesProvider>
+```
+
+```razor
+@* MainLayout.razor *@
+<ThemeSwitcher @rendermode="InteractiveServer" />
+```
+
+With per-page interactivity, Blazor's enhanced navigation can reset attributes on `<html>` and drop the applied theme. If you see that, disable enhanced navigation with `<body data-enhance-nav="false">`.
+
+### What happens during prerendering
+
+Prerendering can stay **enabled**. You do not need `prerender: false`.
+
+1. **Prerender (on the server).** There is no browser, so no JavaScript runs. `State` holds placeholders: `Theme` is `light` and `Themes` is empty. The provider renders your content.
+2. **First paint.** The optional [resolver script](#preventing-a-flash-of-the-wrong-theme) applies the saved or system theme.
+3. **Interactive.** The provider initializes the service after its first interactive render, then re-renders.
+
+Rules that follow from this:
+
+- Theme operations return `false` (or do nothing) until initialization finishes.
+- Don't call `InitializeAsync` yourself from `OnInitializedAsync`. The provider handles it.
+- Don't branch on `ResolvedTheme` for anything that must be right on first paint. The server does not know the user's theme. Use CSS.
+- To run code once themes are ready, use `OnProviderInitialized` or the service's `OnInitialized` event.
+
+If you would rather hide content until the theme is ready:
+
+```razor
+<BlazorThemesProvider RenderChildrenBeforeInitialized="false">
+    <LoadingContent>
+        <p>Loading…</p>
+    </LoadingContent>
+    <ChildContent>
+        <Router AppAssembly="typeof(Program).Assembly">...</Router>
+    </ChildContent>
+</BlazorThemesProvider>
+```
+
+The default is `true`. With `false`, the prerendered HTML contains only the loading content, which hurts perceived speed and SEO. Purely static pages are never gated. If initialization fails, the error is logged and the content is shown anyway.
+
+## Using themes
+
+### Selected and resolved theme
+
+- `Theme` is what the user selected, for example `auto`.
+- `ResolvedTheme` is what is actually applied, for example `dark`.
+
+With no saved choice, the selection is `auto` if it is in `Themes`, otherwise the first theme in the list. If `EnableSystem` is `false`, `auto` resolves to `light`.
+
+### Reading state and reacting to changes
+
+The simplest way is the cascading `ThemeState`, which updates automatically:
+
+```razor
+<p>Selected: @ThemeState?.Theme, applied: @ThemeState?.ResolvedTheme</p>
+
+@code {
+    [CascadingParameter(Name = "ThemeState")]
+    public ThemeState? ThemeState { get; set; }
+}
+```
+
+You can also subscribe to the service. `OnThemeChanged` is not raised for the initial state, so handle `OnInitialized` too:
+
+```razor
+@inject BlazorThemesService Themes
+@implements IDisposable
+
+<p>@Themes.ResolvedTheme</p>
+
+@code {
+    protected override void OnInitialized()
+    {
+        Themes.OnThemeChanged += HandleChanged;
+        Themes.OnInitialized += Refresh;
+    }
+
+    private void HandleChanged(ThemeState state) => Refresh();
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Themes.OnThemeChanged -= HandleChanged;
+        Themes.OnInitialized -= Refresh;
+    }
+}
+```
+
+The provider also offers the callbacks `OnThemeChanged`, `OnSystemThemeChanged` and `OnProviderInitialized`.
+
+### Persistence and cross-tab sync
+
+- A call to `SetThemeAsync` applies immediately and saves the selection in `localStorage` (key `theme` by default), even if it matches the system theme.
+- Other open tabs of the same site update automatically.
+- If storage is unavailable, switching still works but is not remembered.
+- Forced themes, schedule changes and custom theme registrations made at runtime are **not** persisted.
+
+## Configuration
+
+```csharp
+builder.Services.AddBlazorThemes(options =>
+{
     options.Themes = new[] { "light", "dark", "auto" };
+    options.StorageKey = "my-app-theme";
     options.EnableSystem = true;
 });
 ```
 
-### 3. Add Theme Provider
-Add the theme provider to your root component:
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `Themes` | `string[]` | `light`, `dark`, `auto` | Available themes |
+| `CustomThemes` | `string[]` | empty | Custom theme names, added to `Themes` |
+| `StorageKey` | `string` | `theme` | `localStorage` key |
+| `AttributeName` | `string` | `data-theme` | Attribute set on `<html>` |
+| `EnableSystem` | `bool` | `true` | Follow the operating system for `auto` |
+| `EnableColorScheme` | `bool` | `true` | Set the CSS `color-scheme` and its meta tag |
+| `ForcedTheme` | `string?` | `null` | Theme that overrides the user's choice |
+| `Nonce` | `string?` | `null` | CSP nonce for custom theme `<style>` elements |
+| `DebounceDelay` | `int` | `150` | Milliseconds, for debounced calls and browser events |
+| `EnableScheduling` | `bool` | `false` | Time-based switching |
+| `ScheduleConfig` | `ThemeScheduleConfig?` | `null` | Start times. `06:00` and `18:00` are used if unset |
 
-```razor
-<BlazorThemesProvider>
-    <Router AppAssembly="@typeof(App).Assembly">
-        <!-- Your app content -->
-    </Router>
-</BlazorThemesProvider>
+### From `appsettings.json`
+
+```csharp
+builder.Services.AddBlazorThemes(builder.Configuration); // section "ThemeOptions"
 ```
 
-The provider initializes JavaScript only after the component becomes interactive. It resolves options from explicit provider parameters, provider `Options`, DI-configured `IOptions<ThemeOptions>`, then library defaults; supplied options are copied before overrides. `RenderChildrenBeforeInitialized="true"` renders children with default theme state before initialization. Initialization failures are logged and release the loading screen, and DI owns disposal of the scoped service.
-
-Unforced `SetThemeAsync` calls apply immediately and persist the selected theme even when it matches the OS preference. Use `DebouncedSetTheme` when a delayed selection is desired.
-
----
-
-## 🚀 Basic Usage
-
-### Setting Themes
-```razor
-<div class="theme-controls">
-    <button @onclick='() => ThemesService.SetThemeAsync("light")' 
-            class="btn btn-light">
-        ☀️ Light
-    </button>
-    
-    <button @onclick='() => ThemesService.SetThemeAsync("dark")' 
-            class="btn btn-dark">
-        🌙 Dark
-    </button>
-    
-    <button @onclick='() => ThemesService.SetThemeAsync("auto")' 
-            class="btn btn-auto">
-        🔄 Auto
-    </button>
-</div>
-```
-
-### Quick Theme Toggle
-```razor
-<button @onclick="ThemesService.ToggleThemeAsync" 
-        class="btn btn-toggle">
-    🔄 Toggle Theme
-</button>
-```
-
-### Accessing Theme State
-```razor
-@if (currentState?.ResolvedTheme == "dark") 
+```json
 {
-    <div class="dark-mode-content">
-        <h3>🌙 Dark Mode Active</h3>
-        <p>This content is optimized for dark theme.</p>
-    </div>
-}
-else 
-{
-    <div class="light-mode-content">
-        <h3>☀️ Light Mode Active</h3>
-        <p>This content is optimized for light theme.</p>
-    </div>
+  "ThemeOptions": {
+    "Themes": [ "light", "dark", "auto" ],
+    "StorageKey": "my-app-theme"
+  }
 }
 ```
 
----
+For WebAssembly, the client needs its own configuration under `wwwroot`.
 
-## 🔥 Advanced Features
-
-### 🎨 Custom Themes
-Create your own unique themes with custom CSS properties:
+### Presets
 
 ```csharp
-var customThemeConfig = new Dictionary<string, string>
-{
-    ["primary-color"] = "#ff6b6b",
-    ["secondary-color"] = "#4ecdc4", 
-    ["background-color"] = "#f8f9fa",
-    ["text-color"] = "#2d3748",
-    ["border-radius"] = "8px",
-    ["shadow-color"] = "rgba(0, 0, 0, 0.1)"
-};
-
-await ThemesService.AddCustomThemeAsync("midnight", customThemeConfig);
+builder.Services.AddBlazorThemes(ThemePreset.Enhanced);
 ```
 
-### ⏰ Theme Scheduling
-Automatically switch themes based on time of day:
+| Preset | Result |
+|---|---|
+| `Basic` | `light` and `dark` only. No `auto`, so first-time visitors get `light` |
+| `Enhanced` | `light`, `dark`, `auto` |
+| `Scheduled` | `Enhanced` with scheduling on (06:00 and 18:00) |
+| `MultiTheme` | Adds `sepia` and `high-contrast`. You must supply their CSS |
 
-```csharp
-// Enable automatic scheduling
-await ThemesService.EnableSchedulingAsync(true);
+`AddBlazorThemes` also accepts a `ThemeOptions` instance, or an options delegate plus a schedule delegate.
 
-// Set custom schedule (light theme starts at 6 AM, dark at 6 PM)
-await ThemesService.SetScheduleAsync("06:00", "18:00");
+### Provider parameters
 
-// Advanced scheduling with different weekday/weekend times
-await ThemesService.SetAdvancedScheduleAsync(
-    weekdayLight: "07:00", 
-    weekdayDark: "19:00",
-    weekendLight: "08:00", 
-    weekendDark: "20:00"
-);
-```
+`Options`, `ChildContent`, `LoadingContent`, `RenderChildrenBeforeInitialized`, `OnThemeChanged`, `OnSystemThemeChanged`, `OnProviderInitialized`, `EnableScheduling`, `LightStartTime`, `DarkStartTime`, `DebounceDelay`.
 
-### 🔒 Forced Themes
-Override user preferences for specific scenarios:
+Explicit parameters such as `EnableScheduling` override `Options`, which replaces the options registered in DI, which replace the library defaults. Options are read once, at initialization.
 
-```csharp
-// Force dark theme (useful for presentations, demos)
-await ThemesService.ForceThemeAsync("dark");
+## Styling
 
-// Force custom theme for special events
-await ThemesService.ForceThemeAsync("midnight");
+On `<html>`, BlazorThemes sets:
 
-// Clear forced theme and return to user preference
-await ThemesService.ClearForcedThemeAsync();
-```
+- `data-theme` and `data-theme-resolved`, both with the applied theme name (never `auto`)
+- the class `theme-<name>`, plus `dark` when the applied theme is `dark`
+- the `--bt-color-*` variables below, and the legacy `--theme-name`
 
----
+Classes and attributes added by your application are preserved.
 
-## 🎨 Styling Methodology
-
-BlazorThemes uses a CSS variable-based approach with attribute selectors for theme management. This provides maximum flexibility and performance while maintaining separation of concerns.
-
-### Core Styling Approach
+| Variable | Light | Dark |
+|---|---|---|
+| `--bt-color-primary` | `#2563eb` | `#60a5fa` |
+| `--bt-color-secondary` | `#7c3aed` | `#a78bfa` |
+| `--bt-color-accent` | `#0891b2` | `#22d3ee` |
+| `--bt-color-background` | `#ffffff` | `#0f172a` |
+| `--bt-color-surface` | `#f8fafc` | `#1e293b` |
+| `--bt-color-foreground` | `#0f172a` | `#f8fafc` |
+| `--bt-color-muted` | `#64748b` | `#94a3b8` |
+| `--bt-color-border` | `#e2e8f0` | `#334155` |
 
 ```css
-/* Theme-specific variables */
-[data-theme="light"] {
-    --bg-primary: #ffffff;
-    --bg-secondary: #f8fafc;
-    --text-primary: #1e293b;
-    --accent-primary: #3b82f6;
-    /* ...other variables */
+body {
+    background: var(--bt-color-background);
+    color: var(--bt-color-foreground);
 }
 
+[data-theme="dark"] .logo {
+    filter: invert(1);
+}
+```
+
+The built-in `light` and `dark` variables are set inline on `<html>`. To override them from a stylesheet, you need `!important`:
+
+```css
 [data-theme="dark"] {
-    --bg-primary: #0f172a;
-    --bg-secondary: #1e293b;
-    --text-primary: #f1f5f9;
-    --accent-primary: #60a5fa;
-    /* ...other variables */
-}
-
-/* Component styling using variables */
-.component {
-    background-color: var(--bg-primary);
-    color: var(--text-primary);
-    border: 1px solid var(--border-primary);
-}
-
-.button {
-    background-color: var(--accent-primary);
-    color: var(--text-on-accent);
+    --bt-color-primary: #f472b6 !important;
 }
 ```
 
-### Cascade Support
+## Preventing a flash of the wrong theme
 
-Supports nested theming with different sections:
+Without help, the theme is applied only after Blazor becomes interactive. Add the resolver script to `<head>`, **before your stylesheets**:
 
-```html
-<div data-theme="dark">
-  <!-- Uses dark theme -->
-  <div data-theme="light">
-    <!-- Uses light theme -->
-  </div>
-</div>
+```razor
+<script src="@Assets["_content/BlazorThemes/BlazorThemesThemeResolver.js"]"
+        data-blazor-themes-bootstrap
+        data-storage-key="theme"
+        data-attribute-name="data-theme"
+        data-enable-system="true"
+        data-enable-color-scheme="true"
+        data-themes='["light","dark","auto"]'></script>
 ```
 
-### Creating New Themes
+In standalone WebAssembly, put it in `wwwroot/index.html` with a plain `src="_content/BlazorThemes/BlazorThemesThemeResolver.js"`.
 
-Add CSS variables for your theme:
+The script cannot read your C# options, so **keep these attributes in sync** with them. Include custom theme names in `data-themes`, and add `data-forced-theme="dark"` if you force a theme.
+
+It does not know about schedules or runtime-registered theme values, so those apply after startup.
+
+## Custom themes
+
+Declare the name so a saved choice survives a reload:
+
+```csharp
+builder.Services.AddBlazorThemes(options =>
+{
+    options.CustomThemes = new[] { "midnight" };
+});
+```
+
+Then define its values. **Option A, CSS (recommended, works before first paint):**
 
 ```css
 [data-theme="midnight"] {
-    --bg-primary: #121826;
-    --text-primary: #e0e7ff;
-    --accent-primary: #7e22ce;
-    /* ... */
+    --bt-color-background: #020617;
+    --bt-color-foreground: #e2e8f0;
+    --bt-color-primary: #a78bfa;
 }
 ```
 
-### Using Variables in Components
+**Option B, at runtime**, for example from `Routes.razor`:
 
 ```razor
-<div class="card" style="background: var(--bg-card); color: var(--text-card);">
-    <h3 style="color: var(--heading-color);">@Title</h3>
-    <p>@Content</p>
-</div>
-```
+@inject BlazorThemesService Themes
 
----
-
-## Tailwind CSS v4 (Optional)
-
-Use the optional Tailwind adapter for semantic color utilities and a `dark:` variant driven by BlazorThemes' resolved theme. See the [Tailwind CSS v4 integration guide](Tailwind/README.md) for installation, adapter import, early theme setup, and custom theme examples.
-
-## 🧩 Component Structure
-
-### Theme Provider Configuration
-```razor
-<BlazorThemesProvider 
-    Options="@themeOptions"
-    OnThemeChanged="HandleThemeChanged"
-    EnableScheduling="true"
-    LightStartTime="06:00"
-    DarkStartTime="18:00"
-    RenderChildrenBeforeInitialized="true">
-    
-    <!-- Your application content -->
-    <Router AppAssembly="@typeof(App).Assembly">
-        <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)" />
-    </Router>
-    
+<BlazorThemesProvider OnProviderInitialized="RegisterThemes">
+    ...
 </BlazorThemesProvider>
-```
-
-With `RenderChildrenBeforeInitialized="true"`, children initially receive the default theme state (`Theme = "light"` with an empty theme list); service theme operations can return `false` until initialization finishes.
-
-### Cascading Values
-Access theme services throughout your component tree:
-
-```razor
-<CascadingValue Value="BlazorThemesService" Name="BlazorThemesService">
-    <CascadingValue Value="@BlazorThemesService.State" Name="ThemeState">
-        <CascadingValue Value="@BlazorThemesService.Config" Name="ThemeConfig">
-            <!-- Your app content with full theme context -->
-            @Body
-        </CascadingValue>
-    </CascadingValue>
-</CascadingValue>
-```
-
----
-
-## 📚 API Reference
-
-### 🔧 BlazorThemesService Methods
-
-| Method | Parameters | Description |
-|--------|------------|-------------|
-| `SetThemeAsync` | `theme` | Immediately select and persist a theme |
-| `ToggleThemeAsync` | - | Toggle between light/dark themes |
-| `AddCustomThemeAsync` | `name`, `config` | Add a custom theme or update its tokens |
-| `RemoveCustomThemeAsync` | `name` | Remove a custom theme |
-| `CycleThemeAsync` | - | Cycle through available themes |
-| `EnableSchedulingAsync` | `enable` | Enable/disable time-based scheduling |
-| `SetScheduleAsync` | `lightStart`, `darkStart` | Configure schedule times |
-| `ForceThemeAsync` | `theme` | Force a specific theme |
-| `ClearForcedThemeAsync` | - | Clear forced theme |
-| `RefreshSystemThemeAsync` | - | Refresh system theme detection |
-| `GetThemeVariablesAsync` | `theme` | Get CSS variables for a theme |
-
-### 📊 ThemeState Properties
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `Theme` | `string` | Currently selected theme |
-| `ResolvedTheme` | `string` | Actual applied theme (resolves 'auto') |
-| `SystemTheme` | `string` | Current operating system theme |
-| `Themes` | `string[]` | Available built-in themes |
-| `CustomThemes` | `string[]` | Available custom theme names |
-| `ForcedTheme` | `string?` | Currently forced theme |
-| `SchedulingEnabled` | `bool` | Whether scheduling is active |
-| `ScheduleConfig` | `ScheduleConfig` | Current scheduling configuration |
-| `LastChanged` | `DateTime` | When theme was last changed |
-
-### ⚙️ Configuration Options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `Themes` | `string[]` | `["light", "dark", "auto"]` | Available themes |
-| `DefaultTheme` | `string` | `"light"` | Default theme on first load |
-| `EnableSystem` | `bool` | `true` | Respect OS theme preferences |
-| `EnableCrossTabs` | `bool` | `true` | Sync themes across browser tabs |
-| `StorageKey` | `string` | `"blazor-themes"` | LocalStorage key |
-| `EnableScheduling` | `bool` | `false` | Enable time-based scheduling |
-| `ScheduleConfig` | `ScheduleConfig` | - | Scheduling configuration |
-
----
-
-## 🧪 Example Implementation
-
-Here's a complete example of a theme-aware component:
-
-```razor
-@page "/theme-demo"
-@inject BlazorThemesService ThemesService
-
-<div class="theme-demo-container">
-    <h1>🎨 Theme Demo</h1>
-    
-    <!-- Theme Controls -->
-    <div class="theme-controls">
-        <h3>Basic Controls</h3>
-        <button @onclick='() => SetTheme("light")' class="btn btn-light">
-            ☀️ Light
-        </button>
-        <button @onclick='() => SetTheme("dark")' class="btn btn-dark">
-            🌙 Dark
-        </button>
-        <button @onclick='() => SetTheme("auto")' class="btn btn-auto">
-            🔄 Auto
-        </button>
-        <button @onclick="ToggleTheme" class="btn btn-toggle">
-            ⚡ Toggle
-        </button>
-    </div>
-    
-    <!-- Theme Information -->
-    <div class="theme-info">
-        <h3>Current Theme State</h3>
-        <ul>
-            <li><strong>Selected:</strong> @currentState?.Theme</li>
-            <li><strong>Applied:</strong> @currentState?.ResolvedTheme</li>
-            <li><strong>System:</strong> @currentState?.SystemTheme</li>
-            <li><strong>Last Changed:</strong> @currentState?.LastChanged.ToString("HH:mm:ss")</li>
-        </ul>
-    </div>
-</div>
 
 @code {
-    private ThemeState? currentState;
-    
-    protected override async Task OnInitializedAsync()
+    private async Task RegisterThemes()
     {
-        currentState = ThemesService.State;
-        ThemesService.OnThemeChanged += HandleThemeChanged;
-    }
-    
-    private async Task SetTheme(string theme)
-    {
-        await ThemesService.SetThemeAsync(theme);
-    }
-    
-    private async Task ToggleTheme()
-    {
-        await ThemesService.ToggleThemeAsync();
-    }
-    
-    private void HandleThemeChanged(ThemeState state)
-    {
-        currentState = state;
-        InvokeAsync(StateHasChanged);
-    }
-    
-    public void Dispose()
-    {
-        ThemesService.OnThemeChanged -= HandleThemeChanged;
+        await Themes.AddCustomThemeAsync("midnight", new()
+        {
+            ["bt-color-background"] = "#020617",
+            ["bt-color-foreground"] = "#e2e8f0",
+            ["bt-color-primary"] = "#a78bfa",
+            ["card-radius"] = "12px" // becomes --card-radius
+        });
     }
 }
 ```
 
----
+- Keys become CSS custom properties. Only `bt-color-*` keys feed the built-in tokens and Tailwind utilities.
+- Calling it again for a custom theme updates its values. It returns `false` for a built-in theme name.
+- Values are inserted into CSS as written, so never pass untrusted input. Use simple names (letters, digits, hyphens).
+- Custom themes do not add the `dark` class. Their `color-scheme` is `light dark`.
 
-## 🤝 Contributing
+## Forced themes
 
-We welcome contributions!
+A forced theme overrides the user's choice without erasing it.
 
-Whether it's enhancing current features, squashing bugs, refining documentation, or dreaming up something entirely new—your input is valued. Got a cool feature idea? Feel free to bring it to life here. We love seeing the community shape the future of this project.
-
-Ways you can get involved:
-- **Suggest or develop new features** that could benefit others.
-- **Report bugs** or unexpected behavior.
-- **Improve the docs** to make everything clearer and more helpful.
-- **Join the discussion** and share your thoughts—we're always open to fresh perspectives.
-- **Spread the word** if you find this useful!
-
-Your contributions help this project grow. Let's build something great together.
-
-### Development Setup
-```bash
-# Clone the repository
-git clone https://github.com/Zl23Abdessamed/BlazorThemes
-
-# Navigate to project directory
-cd BlazorThemes
-
-# Restore dependencies
-dotnet restore
-
+```csharp
+await Themes.ForceThemeAsync("dark");
+await Themes.ClearForcedThemeAsync();
 ```
 
----
+While a theme is forced, `SetThemeAsync` returns `true` but changes and saves nothing. Disable your theme buttons when `Themes.ForcedTheme` is not null. The theme you force must be in the available list.
 
-## 📄 License
+## Scheduling
 
-This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
+```csharp
+await Themes.SetScheduleAsync("07:00", "19:30"); // light start, dark start
+await Themes.EnableSchedulingAsync(true);
+await Themes.SetThemeAsync("auto");
+```
 
----
+- Applies only while the selected theme is `auto` and no theme is forced.
+- Times use `H:mm` or `HH:mm` and are checked every minute. After switching to `auto`, the scheduled theme can take up to a minute to apply.
+- The **browser's** local time is used. `Timezone` is stored but not applied.
+- `GetScheduledThemeAt` and `GetTimeUntilNextScheduledChange` run in .NET. With Interactive Server, the latter uses the **server's** clock.
 
-## 🆘 Support
+## Tailwind CSS v4
 
-- 📖 **Documentation**: [View full docs](https://github.com/Zl23Abdessamed/BlazorThemes)
-- 🐛 **Issues**: [Report bugs](https://github.com/Zl23Abdessamed/BlazorThemes/issues)
-- 📧 **Email**: a_zalla@estin.dz
+The adapter is optional and Tailwind v3 is not supported. BlazorThemes does not install Tailwind or Node.js.
 
----
+1. Run `dotnet build` once. The package copies the adapter to `obj/BlazorThemes/Tailwind/BlazorThemes.Tailwind.css`. Don't extract or copy anything yourself.
+2. Install Tailwind:
 
-<div align="center">
+   ```bash
+   npm install -D tailwindcss @tailwindcss/cli
+   ```
 
-**Made with ❤️ for the Blazor community**
+3. Create `Styles/tailwind.css`:
 
-[⭐ Star us on GitHub](https://github.com/Zl23Abdessamed/BlazorThemes) | [📖 Documentation](https://github.com/Zl23Abdessamed/BlazorThemes) | [🚀 Get Started](https://zl23abdessamed.github.io/BlazorThemesWebTest)
+   ```css
+   @import "tailwindcss";
+   @import "../obj/BlazorThemes/Tailwind/BlazorThemes.Tailwind.css";
+   @source "../Components";
+   ```
 
-</div>
+4. Compile, and link the output in `App.razor`:
+
+   ```bash
+   npx @tailwindcss/cli -i ./Styles/tailwind.css -o ./wwwroot/css/tailwind.css --watch
+   ```
+
+You get the colors `primary`, `secondary`, `accent`, `background`, `surface`, `foreground`, `muted` and `border` for utilities such as `bg-surface`, `text-foreground` and `border-border`.
+
+```razor
+<article class="border border-border bg-surface text-foreground">
+    <h2 class="text-primary">Theme-aware content</h2>
+</article>
+```
+
+`dark:` follows the applied theme (the `.dark` class), not the OS setting. Add an `@source` line for every other folder with Tailwind classes, including a `.Client` project. Class names must appear complete in source, not built from string pieces.
+
+For a custom theme variant:
+
+```css
+@custom-variant theme-midnight (&:where([data-theme="midnight"], [data-theme="midnight"] *));
+```
+
+More detail: [Tailwind integration guide](https://github.com/Zl23Abdessamed/BlazorThemes/blob/main/BlazorThemes/Tailwind/README.md).
+
+## API reference
+
+### `BlazorThemesService`
+
+| Method | Description |
+|---|---|
+| `SetThemeAsync(name)` | Apply and save a theme. Returns `false` if not ready or unknown |
+| `SetLightThemeAsync()`, `SetDarkThemeAsync()`, `EnableAutoThemeAsync()` | Shortcuts (extension methods) |
+| `SetSystemThemeAsync()` | Select `auto` |
+| `ToggleThemeAsync()` | Switch between `light` and `dark` |
+| `CycleThemeAsync()` | Next theme, skipping `auto` |
+| `DebouncedSetTheme(name, delayMs?)` | Delayed selection; the last call wins |
+| `DebouncedToggleTheme(delayMs?)` | Delayed toggle |
+| `GetNextTheme()`, `GetPreviousTheme()` | Neighbouring theme names |
+| `AddCustomThemeAsync(name, values?)` | Add or update a custom theme |
+| `RemoveCustomThemeAsync(name)` | Remove a custom theme |
+| `IsThemeAvailable(name)`, `IsCustomTheme(name)` | Checks |
+| `ForceThemeAsync(name)`, `ClearForcedThemeAsync()` | Forced theme |
+| `EnableSchedulingAsync(enable)` | Turn scheduling on or off |
+| `SetScheduleAsync(light, dark, timezone?)` | Set times (also accepts a `ThemeScheduleConfig`) |
+| `GetScheduledThemeAt(dateTime)` | Theme the schedule gives at a time |
+| `GetTimeUntilNextScheduledChange()` | Time to the next boundary |
+| `RefreshStateAsync()` | Re-read state from the browser |
+| `InitializeAsync(options?)` | Called by the provider |
+
+**Properties:** `State`, `Options`, `CurrentTheme`, `ResolvedTheme`, `SystemTheme`, `AvailableThemes`, `ForcedTheme`, `IsSystemTheme`, `IsDarkTheme`, `IsLightTheme`, `IsSchedulingEnabled`.
+
+**Events:** `OnInitialized`, `OnThemeChanged`, `OnSystemThemeChanged`.
+
+The service is scoped. Don't dispose it yourself.
+
+### `ThemeState`
+
+`Theme`, `ResolvedTheme`, `SystemTheme`, `Themes`, `CustomThemes`, `ForcedTheme`, `EnableSystem`, `SchedulingEnabled`, `ScheduleConfig`.
+
+## Troubleshooting
+
+| Problem | Likely cause and fix |
+|---|---|
+| Buttons do nothing | No interactive render mode, or the provider is in a static component. See [Render modes](#render-modes-and-prerendering) |
+| `SetThemeAsync` returns `false` | Not initialized yet, or the name is not in `Themes` / `CustomThemes` |
+| "JavaScript interop calls cannot be issued" | Your own code calls JavaScript during prerendering. Move it to `OnAfterRenderAsync` |
+| "There is no registered service" for `BlazorThemesService` | Register in both server and client `Program.cs` |
+| Flash of the wrong theme | Add the resolver script before stylesheets and match its attributes to your options |
+| Script or module returns 404 | Check `MapStaticAssets()`, `<base href>`, then clean and rebuild |
+| Tailwind cannot find the adapter | Run `dotnet build` first, and check the `@import` path relative to your stylesheet |
+| Tailwind classes missing | Add `@source` for the folder and avoid dynamically built class names |
+| Custom theme lost after reload | Add its name to `options.CustomThemes` |
+| `auto` ignores the schedule | Check scheduling is enabled and no theme is forced; wait up to a minute |
+| Theme resets on navigation | See [per-page interactivity](#per-page-interactivity) |
+| An error replaces the whole app | The provider wraps its content in an `ErrorBoundary`. Check the logs for the original exception |
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome.
+
+```bash
+git clone https://github.com/Zl23Abdessamed/BlazorThemes
+cd BlazorThemes
+dotnet build BlazorThemes.sln
+dotnet test BlazorThemes.sln
+```
+
+## Links and license
+
+- [Live demo](https://zl23abdessamed.github.io/BlazorThemesWebTest/)
+- [Issues](https://github.com/Zl23Abdessamed/BlazorThemes/issues)
+- Email: a_zalla@estin.dz
+
+Released under the MIT License.

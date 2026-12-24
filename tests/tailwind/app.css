@@ -1,4 +1,0 @@
-@import "tailwindcss" source(none);
-@source "./ThemeFixture.razor";
-@import "../../BlazorThemes/Tailwind/BlazorThemes.Tailwind.css";
-@custom-variant theme-midnight (&:where([data-theme="midnight"], [data-theme="midnight"] *));

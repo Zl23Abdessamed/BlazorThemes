@@ -8,7 +8,7 @@
 
 		<!-- NuGet Package Metadata -->
 		<PackageId>BlazorThemes</PackageId>
-		<Version>1.0.1</Version>
+		<Version>2.0.0</Version>
 		<Authors>Zalla Abdessamed</Authors>
 		<Description>BlazorThemes: A flexible and extensible theme switcher for Blazor applications, with support for system themes and scheduling.</Description>
 		<PackageTags>razor;class-library;ui;themes;modern;blazor;component;net10;customizable</PackageTags>
@@ -20,7 +20,8 @@
 		<RepositoryUrl>https://github.com/Zl23Abdessamed/BlazorThemes</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
 		<!-- Package Build Options -->
-		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+		<GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
 		<IncludeSymbols>true</IncludeSymbols>
 		<IncludeSource>true</IncludeSource>
 	</PropertyGroup>
@@ -37,18 +38,29 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<None Include="icon.png" Pack="true" PackagePath="" />
-		<None Include="README.md" Pack="true" PackagePath="" />
-		<None Include="LICENSE.txt" Pack="true" PackagePath="" />
-		<None Include="Tailwind/BlazorThemes.Tailwind.css"
-			  Pack="true"
-			  PackagePath="buildTransitive/BlazorThemes.Tailwind.css" />
-		<None Include="Tailwind/BlazorThemes.targets"
-			  Pack="true"
-			  PackagePath="buildTransitive/BlazorThemes.targets" />
-		<None Include="Tailwind/README.md"
-			  Pack="true"
-			  PackagePath="Tailwind/README.md" />
+		<None Update="icon.png"
+          Pack="true"
+          PackagePath="" />
+
+    <None Update="README.md"
+          Pack="true"
+          PackagePath="" />
+
+    <None Update="LICENSE.txt"
+          Pack="true"
+          PackagePath="" />
+
+    <None Update="Tailwind/BlazorThemes.Tailwind.css"
+          Pack="true"
+          PackagePath="buildTransitive/BlazorThemes.Tailwind.css" />
+
+    <None Update="Tailwind/BlazorThemes.targets"
+          Pack="true"
+          PackagePath="buildTransitive/BlazorThemes.targets" />
+
+    <None Update="Tailwind/README.md"
+          Pack="true"
+          PackagePath="Tailwind/README.md" />
 	</ItemGroup>
 
 

@@ -2,8 +2,6 @@
 
 Theme management for Blazor on .NET 10: light, dark and system themes, custom themes, scheduling, persistence, cross-tab sync and an optional Tailwind CSS v4 adapter.
 
-> **Upgrading from 1.x?** 2.0 contains breaking changes. Read the [migration guide](https://github.com/Zl23Abdessamed/BlazorThemes/blob/main/docs/migrations/1.x-to-2.0.md) first.
-
 ## Contents
 
 - [Requirements](#requirements)
